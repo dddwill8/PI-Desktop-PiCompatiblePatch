@@ -65,11 +65,22 @@ jobs:
         uses: dtolnay/rust-toolchain@stable
 
       - name: Sync official vastsa/PI-Desktop & apply isolation patch
+        id: meta
+        env:
+          UPSTREAM_REF: ${{ inputs.upstream_ref }}
         run: |
           set -euo pipefail
-          node ./bin/pi-desktop-patch.mjs sync-upstream --branch "${{ inputs.upstream_ref }}"
+          node ./bin/pi-desktop-patch.mjs sync-upstream --branch "$UPSTREAM_REF"
           node ./bin/pi-desktop-patch.mjs apply
           node ./bin/pi-desktop-patch.mjs verify
+          VER="$(node -p "require('./.upstream/PI-Desktop/package.json').packageManager.split('+')[0].replace(/^pnpm@/, '')")"
+          SAFE_REF="$(printf '%s' "$UPSTREAM_REF" | tr '/:\\*?"<>| ' '-')"
+          echo "pnpm_version=${VER}" >> "$GITHUB_OUTPUT"
+          echo "safe_ref=${SAFE_REF}" >> "$GITHUB_OUTPUT"
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: ${{ steps.meta.outputs.pnpm_version }}
 
       - name: Cache Rust build
         uses: Swatinem/rust-cache@v2
@@ -82,16 +93,23 @@ jobs:
           CSC_IDENTITY_AUTO_DISCOVERY: "false"
         run: |
           set -euo pipefail
-          corepack prepare "$(node -p "require('./package.json').packageManager.split('+')[0]")" --activate
+          cargo build --release --locked -p host-core &
+          host_build_pid=$!
+          trap 'kill "$host_build_pid" 2>/dev/null || true' EXIT
+
           pnpm install --frozen-lockfile
           pnpm check:pi-dependencies
           pnpm check:pi-patches
+
+          wait "$host_build_pid"
+          trap - EXIT
+
           ${{ matrix.dist_cmd }}
 
       - name: Upload installer artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: PI-Desktop-Isolated-${{ matrix.platform }}-${{ inputs.upstream_ref }}
+          name: PI-Desktop-Isolated-${{ matrix.platform }}-${{ steps.meta.outputs.safe_ref }}
           path: |
             .upstream/PI-Desktop/apps/desktop/release/*.dmg
             .upstream/PI-Desktop/apps/desktop/release/*.zip
@@ -99,4 +117,4 @@ jobs:
             .upstream/PI-Desktop/apps/desktop/release/*.AppImage
             .upstream/PI-Desktop/apps/desktop/release/*.deb
             .upstream/PI-Desktop/apps/desktop/release/*.rpm
-          if-no-files-found: warn
+          if-no-files-found: error

@@ -1,5 +1,3 @@
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { dirname, join } from "node:path";
 import { OVERLAY_FILES } from "../config.mjs";
 import { ensureSharedImports } from "../engine.mjs";
 
@@ -7,28 +5,7 @@ export const isolationCoreRules = [
   {
     id: "01.overlays",
     description: "Install zero-conflict TypeScript & Rust isolation hub overlays",
-    customRun(targetRoot, { dryRun }) {
-      let anyChanged = false;
-      const touched = [];
-      for (const item of OVERLAY_FILES) {
-        const content = readFileSync(item.source, "utf8");
-        const dest = join(targetRoot, item.target);
-        const current = existsSync(dest) ? readFileSync(dest, "utf8") : null;
-        if (current !== content) {
-          anyChanged = true;
-          if (!dryRun) {
-            mkdirSync(dirname(dest), { recursive: true });
-            writeFileSync(dest, content, "utf8");
-          }
-        }
-        touched.push(item.target);
-      }
-      return {
-        file: touched.join(", "),
-        status: anyChanged ? "patched" : "already-aligned",
-        changed: anyChanged,
-      };
-    },
+    overlays: OVERLAY_FILES,
   },
   {
     id: "01.shared-index",
@@ -59,33 +36,37 @@ export const isolationCoreRules = [
       let next = ensureSharedImports(source, ["applyDesktopIsolationEnv"]);
       if (!next.includes("applyDesktopIsolationEnv(dataDir)")) {
         next = next.replace(
-          /process\.env\.PI_DESKTOP_DATA_DIR\s*=\s*dataDir\s*;/,
-          "applyDesktopIsolationEnv(dataDir);",
+          /(process\.env\.PI_DESKTOP_DATA_DIR\s*=\s*dataDir\s*;)/,
+          "$1\napplyDesktopIsolationEnv(dataDir);",
         );
       }
       return next;
     },
-    verifyAfter: (src) => src.includes("applyDesktopIsolationEnv(dataDir)"),
+    verifyAfter: (src) =>
+      src.includes("process.env.PI_DESKTOP_DATA_DIR = dataDir;") &&
+      src.includes("applyDesktopIsolationEnv(dataDir)"),
   },
   {
     id: "01.host-process-env",
     file: "packages/host-runtime/src/host-process.ts",
     transform(source) {
-      let next = ensureSharedImports(source, ["applyDesktopIsolationEnv"]);
-      if (!next.includes("PI_CODING_AGENT_DIR:")) {
-        next = next.replace(
-          /PI_DESKTOP_DATA_DIR:\s*options\.dataDir\s*,/,
-          [
-            "PI_DESKTOP_DATA_DIR: options.dataDir,",
-            "        PI_CODING_AGENT_DIR: applyDesktopIsolationEnv(options.dataDir, { ...process.env }).agentDir,",
-            "        PI_DESKTOP_AGENTS_DIR: applyDesktopIsolationEnv(options.dataDir, { ...process.env }).agentsDir,",
-            "        PI_DESKTOP_MODES_DIR: applyDesktopIsolationEnv(options.dataDir, { ...process.env }).modesDir,",
-          ].join("\n"),
-        );
+      let next = ensureSharedImports(source, ["buildDesktopIsolationEnv"]);
+      if (!next.includes("buildDesktopIsolationEnv(options.dataDir")) {
+        if (/\.\.\.\(options\.env\s*\?\?\s*\{\}\)/.test(next)) {
+          next = next.replace(
+            /(\.\.\.\(options\.env\s*\?\?\s*\{\}\)\s*,?)/,
+            "$1\n        ...buildDesktopIsolationEnv(options.dataDir, options.env),",
+          );
+        } else {
+          next = next.replace(
+            /(PI_DESKTOP_DATA_DIR:\s*options\.dataDir\s*,)/,
+            "$1\n  ...buildDesktopIsolationEnv(options.dataDir),",
+          );
+        }
       }
       return next;
     },
-    verifyAfter: (src) => src.includes("PI_CODING_AGENT_DIR:"),
+    verifyAfter: (src) => src.includes("buildDesktopIsolationEnv(options.dataDir"),
   },
   {
     id: "01.remote-pi-host-env",

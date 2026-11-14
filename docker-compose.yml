@@ -6,8 +6,21 @@ services:
     working_dir: /work
     environment:
       ELECTRON_SKIP_BINARY_DOWNLOAD: "1"
+      COREPACK_ENABLE_DOWNLOAD_PROMPT: "0"
       CARGO_TARGET_DIR: /cache/cargo-target
       PNPM_STORE_DIR: /cache/pnpm-store
+      UPSTREAM_REPO: "https://github.com/vastsa/PI-Desktop.git"
+      UPSTREAM_REF: "main"
+    command:
+      - bash
+      - -ec
+      - |
+        node --test /patcher/test/patcher.test.mjs
+        rm -rf /work/PI-Desktop
+        git clone --depth 1 --branch "$${UPSTREAM_REF}" "$${UPSTREAM_REPO}" /work/PI-Desktop
+        node /patcher/bin/pi-desktop-patch.mjs apply --target /work/PI-Desktop
+        node /patcher/bin/pi-desktop-patch.mjs verify --target /work/PI-Desktop
+        node /patcher/bin/pi-desktop-patch.mjs export-patch --target /work/PI-Desktop --out /out/pi-desktop-isolation.patch
     volumes:
       - ./:/patcher:ro
       - ./dist:/out

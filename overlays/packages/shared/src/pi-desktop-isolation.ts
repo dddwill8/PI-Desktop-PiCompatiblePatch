@@ -20,15 +20,14 @@ function runtimeEnv(): DesktopIsolationEnv {
 }
 
 function detectSeparator(base: string): "/" | "\\" {
-  if (/^[A-Za-z]:\\/.test(base) || (base.includes("\\") && !base.includes("/"))) {
-    return "\\";
-  }
-  return "/";
+  return base.includes("\\") ? "\\" : "/";
 }
 
 export function joinDesktopPath(base: string, ...segments: string[]): string {
   const sep = detectSeparator(base);
-  let result = base.replace(/[\\/]+$/, "");
+  let result = base
+    .replace(/[\\/]+/g, sep)
+    .replace(/[\\/]+$/, "");
   for (const raw of segments) {
     if (!raw) continue;
     const normalized = raw
@@ -93,10 +92,29 @@ export function resolveDesktopProjectAgentsDir(projectRoot: string): string {
 }
 
 /**
- * Pin all process-level directory variables to PI-Desktop's own data root so
- * child processes (`host-core`, `agent-sidecar`, and bundled `@earendil-works/pi-*`)
- * never fall back to `~/.pi` or `~/.agents` — even if the host shell sets
- * `PI_CODING_AGENT_DIR` for Pi CLI.
+ * Compute isolated child-process environment overrides from `dataDir`.
+ * Honors explicit `PI_DESKTOP_*` overrides while always pinning `PI_CODING_AGENT_DIR`
+ * to PI-Desktop's own agent directory so Pi CLI's shell env can never leak in.
+ */
+export function buildDesktopIsolationEnv(
+  dataDir: string,
+  overrideEnv?: DesktopIsolationEnv,
+): Record<string, string> {
+  const merged: DesktopIsolationEnv = { ...runtimeEnv(), ...(overrideEnv ?? {}) };
+  const agentDir = merged.PI_DESKTOP_AGENT_DIR?.trim() || joinDesktopPath(dataDir, "agent");
+  const agentsDir = merged.PI_DESKTOP_AGENTS_DIR?.trim() || joinDesktopPath(dataDir, "agents");
+  const modesDir = merged.PI_DESKTOP_MODES_DIR?.trim() || joinDesktopPath(dataDir, "modes");
+  return {
+    PI_DESKTOP_DATA_DIR: dataDir,
+    PI_DESKTOP_AGENT_DIR: agentDir,
+    PI_CODING_AGENT_DIR: agentDir,
+    PI_DESKTOP_AGENTS_DIR: agentsDir,
+    PI_DESKTOP_MODES_DIR: modesDir,
+  };
+}
+
+/**
+ * Pin all process-level directory variables in-place to PI-Desktop's own data root.
  */
 export function applyDesktopIsolationEnv(
   dataDir: string,
@@ -108,12 +126,12 @@ export function applyDesktopIsolationEnv(
   modesDir: string;
 } {
   const target = env ?? runtimeEnv();
-  target.PI_DESKTOP_DATA_DIR = dataDir;
-  const agentDir = target.PI_DESKTOP_AGENT_DIR?.trim() || joinDesktopPath(dataDir, "agent");
-  const agentsDir = target.PI_DESKTOP_AGENTS_DIR?.trim() || joinDesktopPath(dataDir, "agents");
-  const modesDir = target.PI_DESKTOP_MODES_DIR?.trim() || joinDesktopPath(dataDir, "modes");
-  target.PI_CODING_AGENT_DIR = agentDir;
-  target.PI_DESKTOP_AGENTS_DIR = agentsDir;
-  target.PI_DESKTOP_MODES_DIR = modesDir;
-  return { dataDir, agentDir, agentsDir, modesDir };
+  const isolated = buildDesktopIsolationEnv(dataDir, target);
+  Object.assign(target, isolated);
+  return {
+    dataDir: isolated.PI_DESKTOP_DATA_DIR,
+    agentDir: isolated.PI_DESKTOP_AGENT_DIR,
+    agentsDir: isolated.PI_DESKTOP_AGENTS_DIR,
+    modesDir: isolated.PI_DESKTOP_MODES_DIR,
+  };
 }

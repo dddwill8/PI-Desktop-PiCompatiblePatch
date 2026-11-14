@@ -16,7 +16,7 @@
     "apply": "node ./bin/pi-desktop-patch.mjs apply",
     "verify": "node ./bin/pi-desktop-patch.mjs verify",
     "export-patch": "node ./bin/pi-desktop-patch.mjs export-patch",
-    "test": "node --test ./test/*.test.mjs",
+    "test": "node --test ./test/patcher.test.mjs",
     "docker:verify": "bash ./scripts/docker-verify.sh",
     "docker:export-patch": "bash ./scripts/docker-verify.sh --export-only"
   }

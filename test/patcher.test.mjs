@@ -1,17 +1,33 @@
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test from "node:test";
+import { fileURLToPath } from "node:url";
+import { parseArgs } from "../bin/pi-desktop-patch.mjs";
 import { detectTargetStatus } from "../src/detector.mjs";
 import { ensureSharedImports, runPatchEngine } from "../src/engine.mjs";
 import { ALL_PATCH_RULES } from "../src/rules/index.mjs";
 import { stripCommentsPreservingLines, verifyPatchedRepository } from "../src/verifier.mjs";
+const CLI_BIN = fileURLToPath(new URL("../bin/pi-desktop-patch.mjs", import.meta.url));
 
 function writeFixture(root, relPath, content) {
   const full = join(root, relPath);
   mkdirSync(dirname(full), { recursive: true });
   writeFileSync(full, content, "utf8");
+}
+
+function sha256(text) {
+  return createHash("sha256").update(Buffer.from(text, "utf8")).digest("hex");
 }
 
 function createSyntheticUpstreamTree() {
@@ -32,7 +48,7 @@ function createSyntheticUpstreamTree() {
   writeFixture(
     root,
     "packages/host-runtime/src/host-process.ts",
-    'const env = {\n  PI_DESKTOP_DATA_DIR: options.dataDir,\n};\n',
+    'const env = {\n  ...stripProxyEnv(process.env),\n  PI_DESKTOP_DATA_DIR: options.dataDir,\n  ...(options.env ?? {}),\n};\n',
   );
   writeFixture(
     root,
@@ -217,7 +233,7 @@ function createSyntheticUpstreamTree() {
     [
       'pub const AGENTS_DIR: &str = ".agents";',
       "pub fn global_agents_dir() -> PathBuf {",
-      '    dirs::home_dir().unwrap().join(AGENTS_DIR)',
+      "    dirs::home_dir().unwrap().join(AGENTS_DIR)",
       "}",
       "pub fn capability_dir(path: &str, leaf: &str) -> Result<PathBuf> {",
       "    Ok(PathBuf::from(path).join(AGENTS_DIR).join(leaf))",
@@ -225,39 +241,58 @@ function createSyntheticUpstreamTree() {
       "",
     ].join("\n"),
   );
+  const initialPatch = "diff --git a/dist/core/agent-session.js b/dist/core/agent-session.js\n";
+  const initialHash = sha256(initialPatch);
   writeFixture(
     root,
     "pnpm-workspace.yaml",
-    "patchedDependencies:\n  '@earendil-works/pi-coding-agent@1.5.0': patches/@earendil-works__pi-coding-agent@1.5.0.patch\n",
+    "patchedDependencies:\n  '@earendil-works/pi-coding-agent@1.5.0': patches/@earendil-works__pi-coding-agent@1.5.0.patch # sdk patch\n",
   );
   writeFixture(
     root,
     "patches/@earendil-works__pi-coding-agent@1.5.0.patch",
-    "diff --git a/dist/core/agent-session.js b/dist/core/agent-session.js\n",
+    initialPatch,
   );
-  return root;
+  writeFixture(
+    root,
+    "pnpm-lock.yaml",
+    `lockfileVersion: '9.0'\npatchedDependencies:\n  '@earendil-works/pi-coding-agent@1.5.0':\n    hash: ${initialHash}\n`,
+  );
+  return { root, initialHash };
 }
 
-test("patcher applies cleanly, passes zero-escape verification, and is idempotent", async () => {
-  const root = createSyntheticUpstreamTree();
+test("patcher applies cleanly, updates pnpm-lock patch_hash, passes verification, and is idempotent", async () => {
+  const { root, initialHash } = createSyntheticUpstreamTree();
   try {
     assert.equal(detectTargetStatus(root).status, "needs-patch");
 
-    // Pre-patch verification must fail due to ~/.pi and ~/.agents couplings
     const beforeVerify = verifyPatchedRepository(root);
     assert.equal(beforeVerify.ok, false);
-    assert.ok(beforeVerify.violations.length >= 10);
+    assert.ok(beforeVerify.violations.length >= 14);
 
-    // First apply
     const firstRun = await runPatchEngine(root, ALL_PATCH_RULES);
-    assert.ok(firstRun.filter((r) => r.changed).length >= 18);
+    assert.equal(firstRun.filter((r) => r.changed).length, 24);
     assert.equal(detectTargetStatus(root).status, "already-patched");
 
-    // Post-patch verification must pass with 0 violations
+    // Preserves `process.env.PI_DESKTOP_DATA_DIR = dataDir;` for upstream development-profile.test.mjs
+    const mainIndex = readFileSync(join(root, "apps/desktop/electron/main/index.ts"), "utf8");
+    assert.match(mainIndex, /process\.env\.PI_DESKTOP_DATA_DIR = dataDir;/);
+    assert.match(mainIndex, /applyDesktopIsolationEnv\(dataDir\);/);
+
+    // Updates pnpm-lock.yaml SHA-256 patch_hash to match the LF-normalized patch file
+    const updatedPatch = readFileSync(
+      join(root, "patches/@earendil-works__pi-coding-agent@1.5.0.patch"),
+      "utf8",
+    );
+    const updatedLock = readFileSync(join(root, "pnpm-lock.yaml"), "utf8");
+    const expectedHash = sha256(updatedPatch);
+    assert.notEqual(expectedHash, initialHash);
+    assert.ok(updatedLock.includes(expectedHash));
+    assert.ok(!updatedLock.includes(initialHash));
+
     const afterVerify = verifyPatchedRepository(root);
     assert.equal(afterVerify.ok, true, JSON.stringify(afterVerify.violations, null, 2));
 
-    // Second apply must be a 100% idempotent no-op
     const secondRun = await runPatchEngine(root, ALL_PATCH_RULES);
     assert.equal(secondRun.filter((r) => r.changed).length, 0);
   } finally {
@@ -265,62 +300,220 @@ test("patcher applies cleanly, passes zero-escape verification, and is idempoten
   }
 });
 
-test("detector circuit-breaks when upstream natively implements .pi-desktop", () => {
-  const root = mkdtempSync(join(tmpdir(), "pi-desktop-upstream-native-"));
+test("engine atomically rolls back overlays and earlier files when a later rule fails", async () => {
+  const { root } = createSyntheticUpstreamTree();
   try {
-    writeFixture(root, "package.json", '{"name":"pi-desktop"}\n');
-    writeFixture(root, "apps/desktop/package.json", '{"name":"@pi-desktop/desktop"}\n');
+    // Corrupt one later file so its verifyAfter fails
     writeFixture(
       root,
-      "packages/agent-runtime/src/project-instructions.ts",
-      'const p = "~/.pi-desktop/agent/AGENTS.md";\n',
+      "crates/host-core/src/agent_capabilities.rs",
+      "// Completely unexpected upstream rewrite without expected signatures\n",
     );
-    writeFixture(
-      root,
-      "packages/agent-runtime/src/custom-system-prompt.ts",
-      'const p = ".pi-desktop";\n',
+    const indexBefore = readFileSync(join(root, "packages/shared/src/index.ts"), "utf8");
+
+    await assert.rejects(
+      () => runPatchEngine(root, ALL_PATCH_RULES),
+      /Post-transform semantic anchor check failed/,
     );
-    writeFixture(
-      root,
-      "packages/agent-runtime/src/prompt-templates.ts",
-      'const p = ".pi-desktop/prompts";\n',
+
+    // Overlays must be removed and earlier modified files must be restored
+    assert.equal(
+      existsSync(join(root, "packages/shared/src/pi-desktop-isolation.ts")),
+      false,
     );
-    writeFixture(
-      root,
-      "apps/desktop/electron/main/runtime/mode-catalog.ts",
-      'const p = ".pi-desktop/modes";\n',
+    assert.equal(
+      existsSync(join(root, "crates/host-core/src/pi_desktop_isolation.rs")),
+      false,
     );
-    const status = detectTargetStatus(root);
-    assert.equal(status.status, "implemented-upstream");
+    assert.equal(
+      readFileSync(join(root, "packages/shared/src/index.ts"), "utf8"),
+      indexBefore,
+    );
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
 });
 
-test("comment stripper preserves string literals while ignoring historical comments", () => {
-  const sample = [
-    '// Previously loaded from "~/.pi/agent/AGENTS.md"',
-    "/* Legacy ~/.agents/skills note */",
-    'const live = "~/.pi-desktop/agent/AGENTS.md";',
-  ].join("\n");
-  const stripped = stripCommentsPreservingLines(sample);
-  assert.ok(!stripped.includes("~/.pi/agent/AGENTS.md"));
-  assert.ok(!stripped.includes("~/.agents/skills"));
-  assert.ok(stripped.includes("~/.pi-desktop/agent/AGENTS.md"));
+test("detector requires both positive .pi-desktop migration and zero leaks before circuit-breaking", () => {
+  const root = mkdtempSync(join(tmpdir(), "pi-desktop-upstream-native-"));
+  try {
+    writeFixture(root, "package.json", '{"name":"pi-desktop"}\n');
+    writeFixture(root, "apps/desktop/package.json", '{"name":"@pi-desktop/desktop"}\n');
+
+    // Case 1: Refactored variable still leaking `.pi` -> MUST NOT circuit-break as implemented-upstream
+    writeFixture(
+      root,
+      "packages/agent-runtime/src/project-instructions.ts",
+      'const dir = ".pi";\nexport const p = join(home, dir, "agent", "AGENTS.md");\n',
+    );
+    writeFixture(
+      root,
+      "packages/agent-runtime/src/custom-system-prompt.ts",
+      'export const p = ".pi-desktop";\n',
+    );
+    writeFixture(
+      root,
+      "crates/host-core/src/config_sync/domains_capture.rs",
+      'pub const P: &str = ".pi-desktop";\n',
+    );
+    writeFixture(
+      root,
+      "crates/host-core/src/agent_capabilities.rs",
+      'pub const P: &str = ".pi-desktop/agents";\n',
+    );
+    assert.equal(detectTargetStatus(root).status, "needs-patch");
+
+    // Case 2: Genuine full `.pi-desktop` migration with zero `.pi`/`.agents` leaks -> circuit-breaks
+    writeFixture(
+      root,
+      "packages/agent-runtime/src/project-instructions.ts",
+      'export const p = "~/.pi-desktop/agent/AGENTS.md";\n',
+    );
+    assert.equal(detectTargetStatus(root).status, "implemented-upstream");
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
 });
 
-test("ensureSharedImports never spans across preceding import blocks", () => {
+test("verifier catches space-prefixed .pi/plan, format!(\".pi/{kind}\"), SDK patch leaks, and Rust raw strings", () => {
+  const rustSample = [
+    'const JSON_FIXTURE: &str = r#"{"quote": "inner"}"#; // trailing comment with "~/.pi/agent"',
+    'const LEAK_PROMPT: &str = "host writes a new .pi/plan artifact";',
+    'const LEAK_FMT: &str = ".pi/{kind}/{filename}";',
+  ].join("\n");
+
+  const stripped = stripCommentsPreservingLines(rustSample, ".rs");
+  assert.ok(!stripped.includes("~/.pi/agent"), "comment after Rust raw string must be stripped");
+  assert.ok(stripped.includes("writes a new .pi/plan artifact"));
+
+  const root = mkdtempSync(join(tmpdir(), "pi-verifier-edge-"));
+  try {
+    writeFixture(root, "packages/shared/src/pi-desktop-isolation.ts", "export const X = 1;\n");
+    writeFixture(root, "crates/host-core/src/pi_desktop_isolation.rs", "pub const X: u8 = 1;\n");
+    writeFixture(root, "crates/host-core/src/sample.rs", rustSample);
+
+    const report = verifyPatchedRepository(root);
+    assert.equal(report.ok, false);
+    assert.equal(report.violations.length, 2);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("ensureSharedImports handles import type, inline type specifiers, aliases, and CRLF", () => {
   const input = [
     'import { createHash } from "node:crypto";',
-    'import { readFile } from "node:fs/promises";',
-    'import {',
-    '  type Mode,',
-    '  IPC,',
+    'import type { resolveDesktopAgentDir } from "@pi-desktop/shared";',
+    "import {",
+    "  type Mode,",
+    "  resolveDesktopModesDir as otherName,",
+    "  IPC,",
     '} from "@pi-desktop/shared";',
-  ].join("\n");
-  const output = ensureSharedImports(input, ["resolveDesktopAgentDir"]);
+  ].join("\r\n");
+
+  const output = ensureSharedImports(input, [
+    "resolveDesktopAgentDir",
+    "resolveDesktopModesDir",
+  ]);
+
+  assert.ok(output.includes("\r\n") && !output.includes(";\nimport"));
   assert.ok(output.includes('import { createHash } from "node:crypto";'));
-  assert.ok(output.includes('import { readFile } from "node:fs/promises";'));
-  assert.ok(output.includes("resolveDesktopAgentDir"));
-  assert.ok(output.includes("IPC"));
+  assert.ok(output.includes("type Mode,"));
+  assert.ok(output.includes("resolveDesktopModesDir as otherName,"));
+  // Both symbols must be added as direct value bindings into the value import block
+  const valueBlock = output.match(/^import\s*\{([^}]*)\}\s*from\s*"@pi-desktop\/shared";/m);
+  assert.ok(valueBlock);
+  const parts = valueBlock[1].split(",").map((s) => s.trim()).filter(Boolean);
+  assert.ok(parts.includes("resolveDesktopAgentDir"));
+  assert.ok(parts.includes("resolveDesktopModesDir"));
+});
+
+test("CLI parseArgs rejects missing option values and export-patch leaves real git index clean", () => {
+  assert.throws(() => parseArgs(["apply", "--target", "--dry-run"]), /requires a valid value/);
+  assert.throws(() => parseArgs(["apply", "--unknown-flag"]), /Unknown option/);
+
+  const { root } = createSyntheticUpstreamTree();
+  const outPatch = join(mkdtempSync(join(tmpdir(), "pi-patch-out-")), "out.patch");
+  try {
+    execFileSync("git", ["init", "-q"], { cwd: root });
+    execFileSync("git", ["config", "user.email", "test@example.com"], { cwd: root });
+    execFileSync("git", ["config", "user.name", "Test"], { cwd: root });
+    execFileSync("git", ["add", "."], { cwd: root });
+    execFileSync("git", ["commit", "-q", "-m", "init"], { cwd: root });
+
+    // Create an unrelated untracked file to ensure export-patch neither stages nor includes it
+    writeFixture(root, "UNRELATED_LOCAL_NOTE.txt", "keep me out of patch\n");
+
+    // Dry-run export-patch must leave working tree and index completely untouched
+    execFileSync(
+      process.execPath,
+      [CLI_BIN, "export-patch", "--target", root, "--out", outPatch, "--dry-run"],
+      { stdio: "pipe" },
+    );
+    assert.equal(existsSync(outPatch), false);
+    assert.equal(existsSync(join(root, "packages/shared/src/pi-desktop-isolation.ts")), false);
+
+    // Real export-patch writes valid patch without leaving intent-to-add (`A `) entries in `.git/index`
+    execFileSync(
+      process.execPath,
+      [CLI_BIN, "export-patch", "--target", root, "--out", outPatch],
+      { stdio: "pipe" },
+    );
+    assert.equal(existsSync(outPatch), true);
+    const patchContent = readFileSync(outPatch, "utf8");
+    assert.ok(patchContent.includes("packages/shared/src/pi-desktop-isolation.ts"));
+    assert.ok(!patchContent.includes("UNRELATED_LOCAL_NOTE.txt"));
+
+    // Verify `.git/index` has zero staged / intent-to-add changes (`git diff --cached --name-only` is empty)
+    const cachedChanged = execFileSync("git", ["diff", "--cached", "--name-only"], {
+      cwd: root,
+      encoding: "utf8",
+    }).trim();
+    assert.equal(cachedChanged, "");
+    const statusLines = execFileSync("git", ["status", "--porcelain"], {
+      cwd: root,
+      encoding: "utf8",
+    });
+    assert.ok(
+      statusLines.includes("?? packages/shared/src/pi-desktop-isolation.ts"),
+      `Expected overlay to remain untracked in real index, got:\n${statusLines}`,
+    );
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+    rmSync(dirname(outPatch), { recursive: true, force: true });
+  }
+});
+
+test("sync-upstream refuses to wipe non-git or dirty custom target without --force", () => {
+  const nonGitDir = mkdtempSync(join(tmpdir(), "pi-sync-nongit-"));
+  const dirtyGitDir = mkdtempSync(join(tmpdir(), "pi-sync-dirtygit-"));
+  try {
+    writeFixture(nonGitDir, "precious.txt", "do not delete\n");
+    assert.throws(
+      () =>
+        execFileSync(
+          process.execPath,
+          [CLI_BIN, "sync-upstream", "--target", nonGitDir],
+          { stdio: "pipe" },
+        ),
+      (err) => String(err.stderr).includes("already exists and is not a git repository"),
+    );
+    assert.equal(existsSync(join(nonGitDir, "precious.txt")), true);
+
+    execFileSync("git", ["init", "-q"], { cwd: dirtyGitDir });
+    writeFixture(dirtyGitDir, "local-work.txt", "uncommitted\n");
+    assert.throws(
+      () =>
+        execFileSync(
+          process.execPath,
+          [CLI_BIN, "sync-upstream", "--target", dirtyGitDir],
+          { stdio: "pipe" },
+        ),
+      (err) => String(err.stderr).includes("Refusing to overwrite dirty git checkout"),
+    );
+    assert.equal(existsSync(join(dirtyGitDir, "local-work.txt")), true);
+  } finally {
+    rmSync(nonGitDir, { recursive: true, force: true });
+    rmSync(dirtyGitDir, { recursive: true, force: true });
+  }
 });

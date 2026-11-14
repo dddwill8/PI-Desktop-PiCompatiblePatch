@@ -21,13 +21,15 @@ export const upstreamTestRules = [
     file: "packages/agent-runtime/src/prompt-templates.test.ts",
     optional: true,
     transform: (src) =>
-      src.replace(
-        /join\(\s*([^,]+)\s*,\s*["']\.pi["']/g,
-        'join($1, ".pi-desktop"',
-      ).replace(
-        /join\(\s*["']\.pi["']\s*,\s*["']agent["']\s*,\s*["']prompts["']\s*\)/g,
-        'join(".pi-desktop", "agent", "prompts")',
-      ),
+      src
+        .replace(
+          /join\(\s*([^,]+)\s*,\s*["']\.pi["']/g,
+          'join($1, ".pi-desktop"',
+        )
+        .replace(
+          /join\(\s*["']\.pi["']\s*,\s*["']agent["']\s*,\s*["']prompts["']\s*\)/g,
+          'join(".pi-desktop", "agent", "prompts")',
+        ),
   },
   {
     id: "06.test-extensions-discovery",
@@ -189,7 +191,103 @@ export const upstreamTestRules = [
     optional: true,
     transform: (src) =>
       src
-        .replace(/join\(\s*([^,]+)\s*,\s*["']\.pi["']\s*,\s*["']goals["']\s*\)/g, 'join($1, ".pi-desktop", "goals")')
+        .replace(
+          /join\(\s*([^,]+)\s*,\s*["']\.pi["']\s*,\s*["']goals["']\s*\)/g,
+          'join($1, ".pi-desktop", "goals")',
+        )
         .replaceAll('".pi/goals"', '".pi-desktop/goals"'),
+  },
+  {
+    id: "06.e2e-subagents-script",
+    file: "scripts/e2e-subagents.mjs",
+    optional: true,
+    transform: (src) =>
+      src
+        .replace(
+          /join\(\s*homeDir\s*,\s*["']\.agents["']\s*,\s*["']subagents["']\s*\)/g,
+          'join(dataDir, "agents", "subagents")',
+        )
+        .replaceAll("~/.agents/subagents/", "~/.pi-desktop/agents/subagents/"),
+  },
+  {
+    id: "06.e2e-skill-market-script",
+    file: "scripts/e2e-skill-market.mjs",
+    optional: true,
+    transform: (src) =>
+      src.replace(
+        /join\(\s*home\s*,\s*["']\.agents["']\s*,\s*["']skills["']/g,
+        'join(dataDir, "agents", "skills"',
+      ),
+  },
+  {
+    id: "06.e2e-mcp-market-script",
+    file: "scripts/e2e-mcp-market.mjs",
+    optional: true,
+    transform: (src) =>
+      src.replace(
+        /join\(\s*home\s*,\s*["']\.agents["']\s*,\s*["']servers["']/g,
+        'join(dataDir, "agents", "servers"',
+      ),
+  },
+  {
+    id: "06.e2e-capability-move-script",
+    file: "scripts/e2e-capability-move.mjs",
+    optional: true,
+    transform: (src) =>
+      src
+        .replace(
+          /join\(\s*home\s*,\s*["']\.agents["']\s*\)/g,
+          'join(home, ".pi-desktop", "agents")',
+        )
+        .replace(
+          /join\(\s*levelRoot\s*,\s*["']\.agents["']\s*,/g,
+          'join(levelRoot, ".pi-desktop", "agents",',
+        ),
+  },
+  {
+    id: "06.e2e-trusted-extensions-script",
+    file: "scripts/e2e-trusted-extensions.mjs",
+    optional: true,
+    transform: (src) =>
+      src
+        .replace(
+          /join\(\s*homeDir\s*,\s*["']\.pi["']\s*,\s*["']agent["']\s*\)/g,
+          'join(dataDir, "agent")',
+        )
+        .replace(
+          /join\(\s*project\s*,\s*["']\.pi["']/g,
+          'join(project, ".pi-desktop"',
+        ),
+  },
+  {
+    id: "06.e2e-mode-definitions-script",
+    file: "scripts/e2e-mode-definitions.mjs",
+    optional: true,
+    transform: (src) => src.replaceAll('".pi/runs/', '".pi-desktop/runs/'),
+  },
+  {
+    id: "06.e2e-plugin-ui-slots-script",
+    file: "scripts/e2e-plugin-ui-slots.mjs",
+    optional: true,
+    transform: (src) =>
+      src.replace(
+        /join\(\s*homeDir\s*,\s*["']\.pi["']\s*,\s*["']agent["']\s*\)/g,
+        'join(homeDir, ".pi-desktop", "agent")',
+      ),
+  },
+  {
+    id: "06.manual-transcript-script",
+    file: "scripts/manual-transcript-desktop.mjs",
+    optional: true,
+    transform: (src) =>
+      src
+        .replace(
+          /join\(\s*home\s*,\s*["']\.pi["']\s*,\s*["']agent["']\s*\)/g,
+          'join(home, ".pi-desktop", "agent")',
+        )
+        .replace(
+          /join\(\s*home\s*,\s*["']\.agents["']\s*\)/g,
+          'join(home, ".pi-desktop", "agents")',
+        ),
   },
 ];

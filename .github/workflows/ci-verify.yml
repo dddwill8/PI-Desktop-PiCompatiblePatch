@@ -16,6 +16,7 @@ on:
 jobs:
   verify:
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
       - name: Checkout patcher
         uses: actions/checkout@v4
@@ -29,25 +30,46 @@ jobs:
         uses: dtolnay/rust-toolchain@stable
 
       - name: Run patcher unit tests
-        run: node --test ./test/*.test.mjs
+        run: node --test ./test/patcher.test.mjs
 
       - name: Sync official vastsa/PI-Desktop
+        env:
+          UPSTREAM_REF: ${{ inputs.upstream_ref || 'main' }}
         run: |
-          node ./bin/pi-desktop-patch.mjs sync-upstream \
-            --branch "${{ inputs.upstream_ref || 'main' }}"
-
-      - name: Apply & verify isolation patch
+          set -euo pipefail
+          node ./bin/pi-desktop-patch.mjs sync-upstream --branch "$UPSTREAM_REF"
+      - name: Apply, verify & export isolation patch
         run: |
+          set -euo pipefail
           node ./bin/pi-desktop-patch.mjs apply
           node ./bin/pi-desktop-patch.mjs verify
           node ./bin/pi-desktop-patch.mjs export-patch
+          git -C .upstream/PI-Desktop worktree add --quiet --detach /tmp/pi-patch-check HEAD
+          git -C /tmp/pi-patch-check apply --check "$GITHUB_WORKSPACE/dist/pi-desktop-isolation.patch"
+          git -C .upstream/PI-Desktop worktree remove --force /tmp/pi-patch-check
 
-      - name: Enable Corepack & install upstream dependencies
+      - name: Resolve upstream pnpm version
+        id: pnpm_ver
+        run: |
+          VER="$(node -p "require('./.upstream/PI-Desktop/package.json').packageManager.split('+')[0].replace(/^pnpm@/, '')")"
+          echo "version=${VER}" >> "$GITHUB_OUTPUT"
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: ${{ steps.pnpm_ver.outputs.version }}
+
+      - name: Cache Rust build
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: .upstream/PI-Desktop
+
+      - name: Install upstream dependencies & check SDK patch locks
         working-directory: .upstream/PI-Desktop
         env:
           ELECTRON_SKIP_BINARY_DOWNLOAD: "1"
         run: |
-          corepack prepare "$(node -p "require('./package.json').packageManager.split('+')[0]")" --activate
+          set -euo pipefail
           pnpm install --frozen-lockfile --ignore-scripts
           pnpm check:pi-dependencies
           pnpm check:pi-patches
@@ -55,28 +77,47 @@ jobs:
       - name: Build JS/TS & run targeted tests
         working-directory: .upstream/PI-Desktop
         run: |
+          set -euo pipefail
           pnpm --filter '!@pi-desktop/docs' -r --if-present build
           pnpm --filter @pi-desktop/shared typecheck
           pnpm --filter @pi-desktop/agent-runtime typecheck
+          pnpm --filter @pi-desktop/host-runtime typecheck
           pnpm --filter @pi-desktop/desktop typecheck
-          pnpm --filter @pi-desktop/agent-runtime test -- run \
+          pnpm --filter @pi-desktop/shared test \
+            src/mode-definition.test.ts \
+            src/model-config-import.test.ts \
+            src/protocol.test.ts
+          pnpm --filter @pi-desktop/agent-runtime test \
             src/project-instructions.test.ts \
             src/custom-system-prompt.test.ts \
             src/prompt-templates.test.ts \
             src/extensions/discovery.test.ts \
             src/subagent-definitions.test.ts \
+            src/mode-definitions.test.ts \
+            src/mode-prompts.test.ts \
+            src/modes/stage-brief.test.ts \
             src/native-pi-session.test.ts
+          node --test \
+            apps/desktop/test/development-profile.test.mjs \
+            apps/desktop/test/model-config-import.test.mjs \
+            apps/desktop/test/custom-system-prompt-launch.test.mjs \
+            apps/desktop/test/extensions-page.test.mjs \
+            apps/desktop/test/agent-capability-settings.test.mjs \
+            apps/desktop/electron/test/agent-skill-scan.test.mjs
 
       - name: Run Rust host-core tests
         working-directory: .upstream/PI-Desktop
         run: |
-          cargo test -p host-core plans::
-          cargo test -p host-core user_skills::
-          cargo test -p host-core mcp_servers::
-          cargo test -p host-core agent_capabilities::
+          set -euo pipefail
+          cargo test -p host-core --locked plans::
+          cargo test -p host-core --locked user_skills::
+          cargo test -p host-core --locked mcp_servers::
+          cargo test -p host-core --locked agent_capabilities::
+          cargo test -p host-core --locked config_sync::domains::
 
       - name: Upload exported patch artifact
         uses: actions/upload-artifact@v4
         with:
           name: pi-desktop-isolation-patch
           path: dist/pi-desktop-isolation.patch
+          if-no-files-found: error

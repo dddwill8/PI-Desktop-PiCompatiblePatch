@@ -1,28 +1,50 @@
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 
 /**
- * Helper to ensure a named symbol is imported from `@pi-desktop/shared` in a TS/JS module.
- * Works whether `@pi-desktop/shared` is already imported (single-line or multi-line,
- * value or `import type`) or not yet imported at all.
+ * Parse a `import { ... } from "@pi-desktop/shared"` specifier block and check
+ * whether `symbol` is already bound directly as a runtime value (not `type X`
+ * and not aliased `X as Y`).
+ */
+function hasDirectValueBinding(specifierBlock, symbol) {
+  const parts = specifierBlock
+    .split(",")
+    .map((part) => part.trim())
+    .filter(Boolean);
+  for (const part of parts) {
+    if (/^type\s+/.test(part)) continue;
+    if (part === symbol) return true;
+  }
+  return false;
+}
+
+/**
+ * Ensure named runtime value symbols are imported from `@pi-desktop/shared`.
+ * Safely ignores `import type { ... }`, preserves inline `type Foo` specifiers
+ * and aliases, never spans across preceding `import` blocks, and preserves EOLs.
  */
 export function ensureSharedImports(source, symbols) {
-  let next = source;
+  const eol = source.includes("\r\n") ? "\r\n" : "\n";
+  let next = source.replace(/\r\n/g, "\n");
   const missing = [];
 
+  const valueImportRegex =
+    /^import\s*\{([^}]*)\}\s*from\s*["']@pi-desktop\/shared["'];?/m;
+
   for (const symbol of symbols) {
-    const valueImportRegex =
-      /import\s*\{([^}]*)\}\s*from\s*["']@pi-desktop\/shared["'];?/;
     const match = next.match(valueImportRegex);
     if (match) {
       const specifiers = match[1];
-      const alreadyPresent = new RegExp(`\\b${symbol}\\b`).test(specifiers);
-      if (!alreadyPresent) {
-        const trimmed = specifiers.trim();
+      if (!hasDirectValueBinding(specifiers, symbol)) {
+        const existingItems = specifiers
+          .split(",")
+          .map((s) => s.trim())
+          .filter(Boolean);
         const isMultiline = specifiers.includes("\n");
+        const allItems = [...existingItems, symbol];
         const updatedBody = isMultiline
-          ? `\n  ${symbol},\n  ${trimmed.replace(/,\s*$/, "")},\n`
-          : ` ${trimmed ? `${trimmed}, ` : ""}${symbol} `;
+          ? `\n  ${allItems.join(",\n  ")},\n`
+          : ` ${allItems.join(", ")} `;
         next = next.replace(
           valueImportRegex,
           `import {${updatedBody}} from "@pi-desktop/shared";`,
@@ -34,7 +56,8 @@ export function ensureSharedImports(source, symbols) {
   }
 
   if (missing.length > 0) {
-    const importLine = `import { ${missing.join(", ")} } from "@pi-desktop/shared";\n`;
+    const uniqueMissing = [...new Set(missing)];
+    const importLine = `import { ${uniqueMissing.join(", ")} } from "@pi-desktop/shared";\n`;
     const firstImport = next.match(/^import\s/m);
     if (firstImport && firstImport.index !== undefined) {
       next =
@@ -46,68 +69,140 @@ export function ensureSharedImports(source, symbols) {
     }
   }
 
-  return next;
+  return eol === "\r\n" ? next.replace(/\n/g, "\r\n") : next;
+}
+
+function rollbackBackups(backups) {
+  for (const [fullPath, snapshot] of backups.entries()) {
+    try {
+      if (snapshot.existed && snapshot.bytes !== null) {
+        mkdirSync(dirname(fullPath), { recursive: true });
+        writeFileSync(fullPath, snapshot.bytes);
+      } else if (!snapshot.existed && existsSync(fullPath)) {
+        rmSync(fullPath, { force: true });
+      }
+    } catch {
+      // Best-effort rollback on catastrophic I/O error
+    }
+  }
 }
 
 /**
- * Execute an ordered list of idempotent semantic patch rules against `targetRoot`.
+ * Execute an ordered list of idempotent semantic patch rules against `targetRoot`
+ * with full transactional rollback if any rule fails.
  */
 export async function runPatchEngine(targetRoot, rules, options = {}) {
   const { dryRun = false } = options;
   const results = [];
+  const backups = new Map();
 
-  for (const rule of rules) {
-    if (typeof rule.customRun === "function") {
-      const customOutcome = await rule.customRun(targetRoot, { dryRun, ...options });
-      results.push({
-        id: rule.id,
-        description: rule.description,
-        ...customOutcome,
-      });
-      continue;
+  const recordBackup = (fullPath) => {
+    if (dryRun || backups.has(fullPath)) return;
+    if (existsSync(fullPath)) {
+      backups.set(fullPath, { existed: true, bytes: readFileSync(fullPath) });
+    } else {
+      backups.set(fullPath, { existed: false, bytes: null });
     }
+  };
 
-    const fullPath = join(targetRoot, rule.file);
-    if (!existsSync(fullPath)) {
-      if (rule.optional) {
+  try {
+    for (const rule of rules) {
+      if (Array.isArray(rule.overlays)) {
+        let anyChanged = false;
+        const touched = [];
+        for (const item of rule.overlays) {
+          const content = readFileSync(item.source, "utf8").replace(/\r\n/g, "\n");
+          const dest = join(targetRoot, item.target);
+          const current = existsSync(dest)
+            ? readFileSync(dest, "utf8").replace(/\r\n/g, "\n")
+            : null;
+          const rawCurrent = existsSync(dest) ? readFileSync(dest, "utf8") : null;
+          if (current !== content || rawCurrent !== content) {
+            anyChanged = true;
+            if (!dryRun) {
+              recordBackup(dest);
+              mkdirSync(dirname(dest), { recursive: true });
+              writeFileSync(dest, content, "utf8");
+            }
+          }
+          touched.push(item.target);
+        }
         results.push({
           id: rule.id,
-          file: rule.file,
-          status: "skipped-missing",
-          changed: false,
+          description: rule.description,
+          file: touched.join(", "),
+          status: anyChanged ? "patched" : "already-aligned",
+          changed: anyChanged,
         });
         continue;
       }
-      throw new Error(
-        `[Rule ${rule.id}] Required upstream file not found: ${rule.file}`,
-      );
+
+      if (typeof rule.customRun === "function") {
+        const customOutcome = await rule.customRun(targetRoot, {
+          dryRun,
+          recordBackup,
+          ...options,
+        });
+        results.push({
+          id: rule.id,
+          description: rule.description,
+          ...customOutcome,
+        });
+        continue;
+      }
+
+      const fullPath = join(targetRoot, rule.file);
+      if (!existsSync(fullPath)) {
+        if (rule.optional) {
+          results.push({
+            id: rule.id,
+            file: rule.file,
+            status: "skipped-missing",
+            changed: false,
+          });
+          continue;
+        }
+        throw new Error(
+          `[Rule ${rule.id}] Required upstream file not found: ${rule.file}`,
+        );
+      }
+
+      const originalRaw = readFileSync(fullPath, "utf8");
+      const hadCrlf = originalRaw.includes("\r\n");
+      const originalLf = hadCrlf ? originalRaw.replace(/\r\n/g, "\n") : originalRaw;
+
+      const transformed = rule.transform(originalLf, { targetRoot, options });
+      if (typeof transformed !== "string") {
+        throw new Error(`[Rule ${rule.id}] transform() must return a string for ${rule.file}`);
+      }
+
+      const transformedLf = transformed.replace(/\r\n/g, "\n");
+      if (rule.verifyAfter && !rule.verifyAfter(transformedLf)) {
+        throw new Error(
+          `[Rule ${rule.id}] Post-transform semantic anchor check failed on ${rule.file}. Upstream code structure may have shifted.`,
+        );
+      }
+
+      const changed = transformedLf !== originalLf;
+      if (changed && !dryRun) {
+        const outputText = hadCrlf ? transformedLf.replace(/\n/g, "\r\n") : transformedLf;
+        recordBackup(fullPath);
+        mkdirSync(dirname(fullPath), { recursive: true });
+        writeFileSync(fullPath, outputText, "utf8");
+      }
+
+      results.push({
+        id: rule.id,
+        file: rule.file,
+        status: changed ? "patched" : "already-aligned",
+        changed,
+      });
     }
-
-    const original = readFileSync(fullPath, "utf8");
-    const transformed = rule.transform(original, { targetRoot, options });
-
-    if (typeof transformed !== "string") {
-      throw new Error(`[Rule ${rule.id}] transform() must return a string for ${rule.file}`);
+  } catch (error) {
+    if (!dryRun && backups.size > 0) {
+      rollbackBackups(backups);
     }
-
-    if (rule.verifyAfter && !rule.verifyAfter(transformed)) {
-      throw new Error(
-        `[Rule ${rule.id}] Post-transform semantic anchor check failed on ${rule.file}. Upstream code structure may have shifted.`,
-      );
-    }
-
-    const changed = transformed !== original;
-    if (changed && !dryRun) {
-      mkdirSync(dirname(fullPath), { recursive: true });
-      writeFileSync(fullPath, transformed, "utf8");
-    }
-
-    results.push({
-      id: rule.id,
-      file: rule.file,
-      status: changed ? "patched" : "already-aligned",
-      changed,
-    });
+    throw error;
   }
 
   return results;

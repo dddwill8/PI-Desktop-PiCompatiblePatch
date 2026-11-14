@@ -1,12 +1,17 @@
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
+import { verifyPatchedRepository } from "./verifier.mjs";
+
+function isNonEmptyFile(filePath) {
+  return existsSync(filePath) && statSync(filePath).size > 0;
+}
 
 /**
  * Inspect a target PI-Desktop repository before applying patches:
  * - `"invalid-target"`: not a recognizable PI-Desktop source checkout
- * - `"already-patched"`: this patcher's isolation hub is already present
- * - `"implemented-upstream"`: upstream PI-Desktop has natively decoupled from `~/.pi`
- * - `"needs-patch"`: upstream still references `~/.pi` / `~/.agents` and requires patching
+ * - `"already-patched"`: isolation hubs are installed AND full repo verification passes
+ * - `"implemented-upstream"`: upstream natively migrated all `.pi` & `.agents` paths to `.pi-desktop`
+ * - `"needs-patch"`: repository has unisolated `.pi` / `.agents` paths or incomplete patch state
  */
 export function detectTargetStatus(targetRoot) {
   const pkgPath = join(targetRoot, "package.json");
@@ -20,55 +25,71 @@ export function detectTargetStatus(targetRoot) {
 
   const tsHubPath = join(targetRoot, "packages/shared/src/pi-desktop-isolation.ts");
   const rsHubPath = join(targetRoot, "crates/host-core/src/pi_desktop_isolation.rs");
-  if (existsSync(tsHubPath) && existsSync(rsHubPath)) {
+  const hasBothHubs = isNonEmptyFile(tsHubPath) && isNonEmptyFile(rsHubPath);
+
+  if (hasBothHubs) {
+    const verification = verifyPatchedRepository(targetRoot);
+    if (verification.ok) {
+      return {
+        status: "already-patched",
+        reason: "PI-Desktop isolation hub overlays are installed and zero-escape verification passed.",
+      };
+    }
     return {
-      status: "already-patched",
-      reason: "PI-Desktop isolation hub overlays are already installed in target tree.",
+      status: "needs-patch",
+      reason: `Isolation hubs exist, but ${verification.violations.length} unisolated reference(s) remain (partial patch or upstream update).`,
+      violationsCount: verification.violations.length,
     };
   }
 
-  const probeFiles = [
+  // Check whether upstream natively implemented full `.pi-desktop` isolation:
+  // Requires positive `.pi-desktop` markers in core runtime/host modules AND zero `.pi`/`.agents` leaks across the repo.
+  const nativeMarkers = [
     {
       path: "packages/agent-runtime/src/project-instructions.ts",
-      legacyPattern: /\.pi["'`\\/].*AGENTS\.md|join\([^)]*["']\.pi["']\s*,\s*["']agent["']/,
+      positive: /\.pi-desktop/,
     },
     {
       path: "packages/agent-runtime/src/custom-system-prompt.ts",
-      legacyPattern: /join\([^)]*["']\.pi["']/,
-    },
-    {
-      path: "packages/agent-runtime/src/prompt-templates.ts",
-      legacyPattern: /join\([^)]*["']\.pi["']/,
-    },
-    {
-      path: "apps/desktop/electron/main/runtime/mode-catalog.ts",
-      legacyPattern: /join\([^)]*["']\.pi["']\s*,\s*["']modes["']/,
+      positive: /\.pi-desktop/,
     },
     {
       path: "crates/host-core/src/config_sync/domains_capture.rs",
-      legacyPattern: /\.join\("\.pi"\)/,
+      positive: /\.pi-desktop/,
+    },
+    {
+      path: "crates/host-core/src/agent_capabilities.rs",
+      positive: /\.pi-desktop/,
     },
   ];
 
-  const existingProbes = probeFiles.filter((probe) =>
-    existsSync(join(targetRoot, probe.path)),
+  const existingMarkers = nativeMarkers.filter((m) =>
+    existsSync(join(targetRoot, m.path)),
   );
-  const remainingLegacy = existingProbes.filter((probe) => {
-    const content = readFileSync(join(targetRoot, probe.path), "utf8");
-    return probe.legacyPattern.test(content);
+  const positivelyMigrated = existingMarkers.filter((m) =>
+    m.positive.test(readFileSync(join(targetRoot, m.path), "utf8")),
+  );
+
+  const sourceScan = verifyPatchedRepository(targetRoot, {
+    skipHubAndSdkSentinelCheck: true,
   });
 
-  if (existingProbes.length >= 3 && remainingLegacy.length === 0) {
+  if (
+    existingMarkers.length >= 3 &&
+    positivelyMigrated.length === existingMarkers.length &&
+    sourceScan.ok
+  ) {
     return {
       status: "implemented-upstream",
       reason:
-        "Upstream PI-Desktop has natively migrated core config paths away from ~/.pi; skipping patch.",
+        "Upstream PI-Desktop has natively migrated all `.pi` and `.agents` paths to `.pi-desktop` with 0 leaks; skipping patch.",
     };
   }
 
+  const violatedFiles = [...new Set(sourceScan.violations.map((v) => v.file))];
   return {
     status: "needs-patch",
-    reason: `Found ${remainingLegacy.length}/${existingProbes.length} core modules still coupled to ~/.pi.`,
-    coupledModules: remainingLegacy.map((item) => item.path),
+    reason: `Found ${sourceScan.violations.length} unisolated ~/.pi or ~/.agents reference(s) across ${violatedFiles.length} production file(s).`,
+    coupledModules: violatedFiles.slice(0, 15),
   };
 }

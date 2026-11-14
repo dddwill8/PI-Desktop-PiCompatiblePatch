@@ -1,6 +1,8 @@
-FROM node:22-bookworm
+FROM node:24-bookworm
 
-ENV DEBIAN_FRONTEND=noninteractive
+ENV DEBIAN_FRONTEND=noninteractive \
+    COREPACK_ENABLE_DOWNLOAD_PROMPT=0 \
+    ELECTRON_SKIP_BINARY_DOWNLOAD=1
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
     ca-certificates \
@@ -20,7 +22,5 @@ RUN curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | \
     rustc --version && cargo --version
 
 RUN corepack enable
-
-ENV ELECTRON_SKIP_BINARY_DOWNLOAD=1
 
 WORKDIR /work
