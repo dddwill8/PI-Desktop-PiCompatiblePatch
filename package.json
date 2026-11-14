@@ -1,0 +1,23 @@
+{
+  "name": "pi-desktop-pi-compatible-patch",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Standalone semantic patcher & verifier that decouples PI-Desktop completely from Pi CLI (~/.pi & ~/.agents -> ~/.pi-desktop)",
+  "type": "module",
+  "engines": {
+    "node": ">=20.0.0"
+  },
+  "bin": {
+    "pi-desktop-patch": "./bin/pi-desktop-patch.mjs"
+  },
+  "scripts": {
+    "sync-upstream": "node ./bin/pi-desktop-patch.mjs sync-upstream",
+    "check": "node ./bin/pi-desktop-patch.mjs check",
+    "apply": "node ./bin/pi-desktop-patch.mjs apply",
+    "verify": "node ./bin/pi-desktop-patch.mjs verify",
+    "export-patch": "node ./bin/pi-desktop-patch.mjs export-patch",
+    "test": "node --test ./test/*.test.mjs",
+    "docker:verify": "bash ./scripts/docker-verify.sh",
+    "docker:export-patch": "bash ./scripts/docker-verify.sh --export-only"
+  }
+}

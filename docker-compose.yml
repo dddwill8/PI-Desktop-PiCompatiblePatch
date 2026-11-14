@@ -1,0 +1,25 @@
+services:
+  verifier:
+    build:
+      context: .
+      dockerfile: docker/Dockerfile
+    working_dir: /work
+    environment:
+      ELECTRON_SKIP_BINARY_DOWNLOAD: "1"
+      CARGO_TARGET_DIR: /cache/cargo-target
+      PNPM_STORE_DIR: /cache/pnpm-store
+    volumes:
+      - ./:/patcher:ro
+      - ./dist:/out
+      - pi_patch_work:/work
+      - pi_patch_pnpm_store:/cache/pnpm-store
+      - pi_patch_cargo_registry:/usr/local/cargo/registry
+      - pi_patch_cargo_git:/usr/local/cargo/git
+      - pi_patch_cargo_target:/cache/cargo-target
+
+volumes:
+  pi_patch_work:
+  pi_patch_pnpm_store:
+  pi_patch_cargo_registry:
+  pi_patch_cargo_git:
+  pi_patch_cargo_target:

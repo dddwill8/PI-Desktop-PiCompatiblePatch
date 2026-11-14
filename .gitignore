@@ -1,0 +1,14 @@
+# OS & Editor
+.DS_Store
+Thumbs.db
+*.swp
+*.log
+
+# Dependencies (none required for core patcher; kept for safety)
+node_modules/
+
+# Local upstream PI-Desktop cache (cloned on demand for patching/verification)
+.upstream/
+
+# Exported patch artifacts & build outputs
+dist/

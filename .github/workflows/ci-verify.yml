@@ -1,0 +1,82 @@
+name: Verify Upstream Compatibility
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  schedule:
+    - cron: "0 2 * * 1"
+  workflow_dispatch:
+    inputs:
+      upstream_ref:
+        description: "Upstream vastsa/PI-Desktop branch or tag"
+        required: false
+        default: "main"
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout patcher
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 24
+        uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+
+      - name: Setup Rust stable
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Run patcher unit tests
+        run: node --test ./test/*.test.mjs
+
+      - name: Sync official vastsa/PI-Desktop
+        run: |
+          node ./bin/pi-desktop-patch.mjs sync-upstream \
+            --branch "${{ inputs.upstream_ref || 'main' }}"
+
+      - name: Apply & verify isolation patch
+        run: |
+          node ./bin/pi-desktop-patch.mjs apply
+          node ./bin/pi-desktop-patch.mjs verify
+          node ./bin/pi-desktop-patch.mjs export-patch
+
+      - name: Enable Corepack & install upstream dependencies
+        working-directory: .upstream/PI-Desktop
+        env:
+          ELECTRON_SKIP_BINARY_DOWNLOAD: "1"
+        run: |
+          corepack prepare "$(node -p "require('./package.json').packageManager.split('+')[0]")" --activate
+          pnpm install --frozen-lockfile --ignore-scripts
+          pnpm check:pi-dependencies
+          pnpm check:pi-patches
+
+      - name: Build JS/TS & run targeted tests
+        working-directory: .upstream/PI-Desktop
+        run: |
+          pnpm --filter '!@pi-desktop/docs' -r --if-present build
+          pnpm --filter @pi-desktop/shared typecheck
+          pnpm --filter @pi-desktop/agent-runtime typecheck
+          pnpm --filter @pi-desktop/desktop typecheck
+          pnpm --filter @pi-desktop/agent-runtime test -- run \
+            src/project-instructions.test.ts \
+            src/custom-system-prompt.test.ts \
+            src/prompt-templates.test.ts \
+            src/extensions/discovery.test.ts \
+            src/subagent-definitions.test.ts \
+            src/native-pi-session.test.ts
+
+      - name: Run Rust host-core tests
+        working-directory: .upstream/PI-Desktop
+        run: |
+          cargo test -p host-core plans::
+          cargo test -p host-core user_skills::
+          cargo test -p host-core mcp_servers::
+          cargo test -p host-core agent_capabilities::
+
+      - name: Upload exported patch artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: pi-desktop-isolation-patch
+          path: dist/pi-desktop-isolation.patch
