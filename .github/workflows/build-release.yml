@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       upstream_ref:
-        description: "Upstream vastsa/PI-Desktop branch or tag (e.g. main or v0.21.0)"
+        description: "Upstream vastsa/PI-Desktop branch or tag (e.g. v0.23.0-beta.1 or main)"
         required: true
         default: "main"
       build_macos_arm64:
@@ -20,7 +20,11 @@ on:
         type: boolean
         default: false
       build_linux:
-        description: "Build Linux x64 (.AppImage / .deb)"
+        description: "Build Linux x64 (.AppImage / .deb / .rpm)"
+        type: boolean
+        default: false
+      build_linux_arm64:
+        description: "Build Linux arm64 (.AppImage / .deb / .rpm)"
         type: boolean
         default: false
 
@@ -46,6 +50,10 @@ jobs:
             enabled: ${{ inputs.build_linux }}
             os: ubuntu-22.04
             dist_cmd: pnpm --filter @pi-desktop/desktop run dist:linux -- --x64
+          - platform: linux-arm64
+            enabled: ${{ inputs.build_linux_arm64 }}
+            os: ubuntu-22.04-arm
+            dist_cmd: pnpm --filter @pi-desktop/desktop run dist:linux -- --arm64
     if: ${{ matrix.enabled }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
@@ -54,13 +62,12 @@ jobs:
         shell: bash
     steps:
       - name: Checkout patcher
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Setup Node.js 24
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v7
         with:
           node-version: "24"
-
       - name: Setup Rust stable
         uses: dtolnay/rust-toolchain@stable
 
@@ -73,15 +80,13 @@ jobs:
           node ./bin/pi-desktop-patch.mjs sync-upstream --branch "$UPSTREAM_REF"
           node ./bin/pi-desktop-patch.mjs apply
           node ./bin/pi-desktop-patch.mjs verify
-          VER="$(node -p "require('./.upstream/PI-Desktop/package.json').packageManager.split('+')[0].replace(/^pnpm@/, '')")"
           SAFE_REF="$(printf '%s' "$UPSTREAM_REF" | tr '/:\\*?"<>| ' '-')"
-          echo "pnpm_version=${VER}" >> "$GITHUB_OUTPUT"
           echo "safe_ref=${SAFE_REF}" >> "$GITHUB_OUTPUT"
-      - name: Setup pnpm
-        uses: pnpm/action-setup@v4
-        with:
-          version: ${{ steps.meta.outputs.pnpm_version }}
 
+      - name: Setup pnpm from upstream packageManager
+        uses: pnpm/action-setup@v6
+        with:
+          package_json_file: .upstream/PI-Desktop/package.json
       - name: Cache Rust build
         uses: Swatinem/rust-cache@v2
         with:
@@ -106,15 +111,27 @@ jobs:
 
           ${{ matrix.dist_cmd }}
 
+          mkdir -p "$GITHUB_WORKSPACE/dist/release"
+          shopt -s nullglob
+          artifacts=(
+            apps/desktop/release/*.dmg
+            apps/desktop/release/*.zip
+            apps/desktop/release/*.exe
+            apps/desktop/release/*.AppImage
+            apps/desktop/release/*.deb
+            apps/desktop/release/*.rpm
+          )
+          if (( ${#artifacts[@]} == 0 )); then
+            echo "::error::No installer artifacts found in apps/desktop/release"
+            ls -la apps/desktop/release || true
+            exit 1
+          fi
+          cp -v "${artifacts[@]}" "$GITHUB_WORKSPACE/dist/release/"
+
       - name: Upload installer artifacts
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: PI-Desktop-Isolated-${{ matrix.platform }}-${{ steps.meta.outputs.safe_ref }}
-          path: |
-            .upstream/PI-Desktop/apps/desktop/release/*.dmg
-            .upstream/PI-Desktop/apps/desktop/release/*.zip
-            .upstream/PI-Desktop/apps/desktop/release/*.exe
-            .upstream/PI-Desktop/apps/desktop/release/*.AppImage
-            .upstream/PI-Desktop/apps/desktop/release/*.deb
-            .upstream/PI-Desktop/apps/desktop/release/*.rpm
+          path: dist/release/*
+          compression-level: 0
           if-no-files-found: error

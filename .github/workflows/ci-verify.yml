@@ -19,13 +19,12 @@ jobs:
     timeout-minutes: 30
     steps:
       - name: Checkout patcher
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Setup Node.js 24
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v7
         with:
           node-version: "24"
-
       - name: Setup Rust stable
         uses: dtolnay/rust-toolchain@stable
 
@@ -48,17 +47,10 @@ jobs:
           git -C /tmp/pi-patch-check apply --check "$GITHUB_WORKSPACE/dist/pi-desktop-isolation.patch"
           git -C .upstream/PI-Desktop worktree remove --force /tmp/pi-patch-check
 
-      - name: Resolve upstream pnpm version
-        id: pnpm_ver
-        run: |
-          VER="$(node -p "require('./.upstream/PI-Desktop/package.json').packageManager.split('+')[0].replace(/^pnpm@/, '')")"
-          echo "version=${VER}" >> "$GITHUB_OUTPUT"
-
-      - name: Setup pnpm
-        uses: pnpm/action-setup@v4
+      - name: Setup pnpm from upstream packageManager
+        uses: pnpm/action-setup@v6
         with:
-          version: ${{ steps.pnpm_ver.outputs.version }}
-
+          package_json_file: .upstream/PI-Desktop/package.json
       - name: Cache Rust build
         uses: Swatinem/rust-cache@v2
         with:
@@ -116,7 +108,7 @@ jobs:
           cargo test -p host-core --locked config_sync::domains::
 
       - name: Upload exported patch artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: pi-desktop-isolation-patch
           path: dist/pi-desktop-isolation.patch
