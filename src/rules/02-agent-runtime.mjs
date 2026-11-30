@@ -44,12 +44,14 @@ export const agentRuntimeRules = [
         /join\(\s*homedir\(\)\s*,\s*["']\.pi["']\s*,\s*["']agent["']\s*\)/g,
         "resolveDesktopAgentDir(homedir())",
       );
+      next = next.replaceAll("~/.pi/agent/", "~/.pi-desktop/agent/");
       return next;
     },
     verifyAfter: (src) =>
       src.includes("PI_DESKTOP_CONFIG_DIR_NAME") &&
       src.includes("resolveDesktopAgentDir(homedir())") &&
-      !/join\([^)]*["']\.pi["']/.test(src),
+      !/join\([^)]*["']\.pi["']/.test(src) &&
+      !src.includes("~/.pi/agent/"),
   },
   {
     id: "02.prompt-templates",
@@ -67,11 +69,13 @@ export const agentRuntimeRules = [
         /join\(\s*homedir\(\)\s*,\s*["']\.pi["']\s*,\s*["']agent["']\s*,\s*["']prompts["']\s*\)/g,
         'join(resolveDesktopAgentDir(homedir()), "prompts")',
       );
+      next = next.replaceAll("~/.pi/agent/", "~/.pi-desktop/agent/");
       return next;
     },
     verifyAfter: (src) =>
       src.includes('join(resolveDesktopAgentDir(homedir()), "prompts")') &&
-      !/join\([^)]*["']\.pi["']/.test(src),
+      !/join\([^)]*["']\.pi["']/.test(src) &&
+      !src.includes("~/.pi/agent/"),
   },
   {
     id: "02.extensions-discovery",
@@ -82,10 +86,12 @@ export const agentRuntimeRules = [
         /join\(\s*input\.projectPath\s*,\s*["']\.pi["']\s*,\s*["']extensions["']\s*\)/g,
         'join(input.projectPath, PI_DESKTOP_CONFIG_DIR_NAME, "extensions")',
       );
+      next = next.replaceAll("`~/.pi/agent`", "`~/.pi-desktop/agent`");
       return next;
     },
     verifyAfter: (src) =>
-      src.includes('join(input.projectPath, PI_DESKTOP_CONFIG_DIR_NAME, "extensions")'),
+      src.includes('join(input.projectPath, PI_DESKTOP_CONFIG_DIR_NAME, "extensions")') &&
+      !src.includes("`~/.pi/agent`"),
   },
   {
     id: "02.subagent-definitions",
@@ -96,10 +102,12 @@ export const agentRuntimeRules = [
         /join\(\s*homedir\(\)\s*,\s*["']\.agents["']\s*,\s*["']subagents["']\s*\)/g,
         'join(resolveDesktopAgentsCapabilityDir(homedir()), "subagents")',
       );
+      next = next.replaceAll("~/.agents/subagents", "~/.pi-desktop/agents/subagents");
       return next;
     },
     verifyAfter: (src) =>
-      src.includes('join(resolveDesktopAgentsCapabilityDir(homedir()), "subagents")'),
+      src.includes('join(resolveDesktopAgentsCapabilityDir(homedir()), "subagents")') &&
+      !src.includes("~/.agents/subagents"),
   },
   {
     id: "02.native-pi-session",
@@ -117,15 +125,19 @@ export const agentRuntimeRules = [
       !/join\(\s*homedir\(\)\s*,\s*["']\.pi["']/.test(src),
   },
   {
-    id: "02.mode-definitions-builtin-goal",
+    id: "02.mode-definitions-paths",
     file: "packages/agent-runtime/src/mode-definitions.ts",
     transform(source) {
-      return source.replace(
-        /path:\s*["']\.pi\/goals\/\{\{run\.id\}\}\.md["']/g,
-        'path: ".pi-desktop/goals/{{run.id}}.md"',
-      );
+      return source
+        .replace(
+          /path:\s*["']\.pi\/goals\/\{\{run\.id\}\}\.md["']/g,
+          'path: ".pi-desktop/goals/{{run.id}}.md"',
+        )
+        .replaceAll("~/.pi/modes/", "~/.pi-desktop/modes/");
     },
-    verifyAfter: (src) => src.includes('path: ".pi-desktop/goals/{{run.id}}.md"'),
+    verifyAfter: (src) =>
+      src.includes('path: ".pi-desktop/goals/{{run.id}}.md"') &&
+      !src.includes("~/.pi/modes/"),
   },
   {
     id: "02.mode-prompts-plan",

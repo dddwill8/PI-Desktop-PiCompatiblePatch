@@ -78,4 +78,23 @@ export const rustHostCoreRules = [
     },
     verifyAfter: (src) => !src.includes(".agents/servers"),
   },
+  {
+    id: "04.rust-capability-docs",
+    files: [
+      "apps/desktop/electron/main/ipc/skills-ipc.ts",
+      "apps/desktop/electron/main/ipc/mcp-ipc.ts",
+      "apps/desktop/electron/main/runtime/session-launch.ts",
+    ],
+    optional: true,
+    transform(source) {
+      return source
+        .replaceAll(".agents/skills", ".pi-desktop/agents/skills")
+        .replaceAll(".agents/servers", ".pi-desktop/agents/servers")
+        .replaceAll("~/.agents/subagents", "~/.pi-desktop/agents/subagents");
+    },
+    verifyAfter: (src) =>
+      !src.includes(".agents/skills") &&
+      !src.includes(".agents/servers") &&
+      !src.includes("~/.agents/subagents"),
+  },
 ];

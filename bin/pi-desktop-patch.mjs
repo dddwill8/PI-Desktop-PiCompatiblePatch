@@ -176,8 +176,10 @@ function collectManagedPaths(targetRoot) {
     paths.add(overlay.target);
   }
   for (const rule of ALL_PATCH_RULES) {
-    if (rule.file && existsSync(join(targetRoot, rule.file))) {
-      paths.add(rule.file);
+    for (const file of rule.files ?? [rule.file]) {
+      if (file && existsSync(join(targetRoot, file))) {
+        paths.add(file);
+      }
     }
   }
   for (const extra of ["pnpm-lock.yaml", "pnpm-workspace.yaml"]) {

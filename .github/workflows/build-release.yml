@@ -4,9 +4,9 @@ on:
   workflow_dispatch:
     inputs:
       upstream_ref:
-        description: "Upstream vastsa/PI-Desktop branch or tag (e.g. v0.23.0-beta.1 or main)"
+        description: "Upstream vastsa/PI-Desktop branch or tag (e.g. v0.24.0-beta.7 or main)"
         required: true
-        default: "main"
+        default: "v0.24.0-beta.7"
       build_macos_arm64:
         description: "Build macOS Apple Silicon (.dmg / .zip)"
         type: boolean
@@ -153,6 +153,7 @@ jobs:
           trap - EXIT
 
           ${{ matrix.dist_cmd }}
+          node "$GITHUB_WORKSPACE/bin/pi-desktop-patch.mjs" verify --target "$PWD"
 
           mkdir -p "$GITHUB_WORKSPACE/dist/release"
           shopt -s nullglob

@@ -44,18 +44,18 @@
 无需在本机安装 Node 24、Rust、pnpm 或拉取 `node_modules`，所有克隆、打补丁、依赖校验、TypeScript 编译、前端/Runtime 单测与 Rust `cargo test` 均运行在隔离容器与命名缓存卷中：
 
 ```bash
-# 运行完整 6 阶段容器化编译/单测验证，并在 ./dist/pi-desktop-isolation.patch 导出标准补丁
-bash ./scripts/docker-verify.sh
+# 验证官方 v0.24.0-beta.7，并在 ./dist/pi-desktop-isolation.patch 导出标准补丁
+bash ./scripts/docker-verify.sh --upstream-ref v0.24.0-beta.7
 
-# 仅在容器内拉取官方源码、应用补丁、执行零逃逸审计并校验导出 .patch（跳过耗时的全量编译）
-bash ./scripts/docker-verify.sh --export-only
+# 仅应用补丁、执行零逃逸审计并校验导出 .patch（跳过耗时的全量编译）
+bash ./scripts/docker-verify.sh --upstream-ref v0.24.0-beta.7 --export-only
 ```
 
 ### 方式二：GitHub Actions 云端一键打包客户端（无需本机编译打包）
 
 1. 将本仓库推送到你的 GitHub 仓库；
 2. 打开 GitHub **Actions → Build Isolated PI-Desktop Release → Run workflow**；
-3. 输入官方分支或版本号（如 `main` 或 `v0.21.0`），勾选目标平台（`build_macos_arm64` / `build_macos_x64` / `build_windows` / `build_linux`）；
+3. 默认构建官方预览版 `v0.24.0-beta.7`，也可输入其他官方分支或版本号（如 `main`），并勾选目标平台（`build_macos_arm64` / `build_macos_x64` / `build_windows` / `build_linux` / `build_linux_arm64`）。
 4. 构建完成后直接在 Workflow Artifacts 中下载完全隔离的客户端安装包（`.dmg` / `.exe` / `.AppImage` / `.deb`）。
 
 ### 方式三：命令行直接操作本地官方仓库目录
@@ -66,8 +66,8 @@ bash ./scripts/docker-verify.sh --export-only
 # 1. 运行补丁器自身单测
 node --test ./test/patcher.test.mjs
 
-# 2. 拉取最新官方 vastsa/PI-Desktop 到 .upstream/PI-Desktop（已被 .gitignore 忽略）
-node ./bin/pi-desktop-patch.mjs sync-upstream
+# 2. 拉取官方 v0.24.0-beta.7 到 .upstream/PI-Desktop（已被 .gitignore 忽略）
+node ./bin/pi-desktop-patch.mjs sync-upstream --branch v0.24.0-beta.7
 
 # 3. 检查目标仓库状态 -> 应用补丁 -> 全仓零逃逸审计 -> 导出标准 git patch（不污染真实 .git/index）
 node ./bin/pi-desktop-patch.mjs check

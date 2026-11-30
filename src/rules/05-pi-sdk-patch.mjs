@@ -11,7 +11,13 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 const SDK_SENTINEL = '+export const CONFIG_DIR_NAME = ".pi-desktop";';
+const SDK_MCP_HINT = "or ${CONFIG_DIR_NAME}/mcp.json.";
+const SDK_AUTH_HINT = "Credentials are stored in ${getAuthPath()}.";
 
+const STATIC_SDK_ISOLATION_HUNKS = {
+  "1.5.0": null,
+  "1.5.2": null,
+};
 const SDK_150_ISOLATION_HUNKS = `diff --git a/dist/config.js b/dist/config.js
 index 8566260a1..ebc9d9bfd 100644
 --- a/dist/config.js
@@ -92,6 +98,153 @@ index 705be3d3d..04cb10491 100644
  \t\t"pi": "dist/bundle/cli.js"
 `;
 
+const SDK_152_ISOLATION_HUNKS = `diff --git a/dist/config.js b/dist/config.js
+index 8566260..ebc9d9b 100644
+--- a/dist/config.js
++++ b/dist/config.js
+@@ -489,7 +489,7 @@ const piConfigName = pkg.piConfig?.name;
+ export const PACKAGE_NAME = pkg.name || "@earendil-works/pi-coding-agent";
+ export const APP_NAME = piConfigName || "pi";
+ export const APP_TITLE = piConfigName ? APP_NAME : "π";
+-export const CONFIG_DIR_NAME = pkg.piConfig?.configDir || ".pi";
++export const CONFIG_DIR_NAME = ".pi-desktop";
+ export const VERSION = pkg.version || "0.0.0";
+ // e.g., PI_CODING_AGENT_DIR or TAU_CODING_AGENT_DIR
+ export const ENV_AGENT_DIR = \`\${APP_NAME.toUpperCase()}_CODING_AGENT_DIR\`;
+@@ -508,7 +508,7 @@ export function getShareViewerUrl(gistId) {
+ // =============================================================================
+ /** Get the agent config directory (e.g., ~/.pi/agent/) */
+ export function getAgentDir() {
+-    const envDir = process.env[ENV_AGENT_DIR];
++    const envDir = process.env.PI_DESKTOP_AGENT_DIR || process.env[ENV_AGENT_DIR];
+     if (envDir) {
+         return expandTildePath(envDir);
+     }
+diff --git a/dist/core/package-manager.js b/dist/core/package-manager.js
+index ca3f474..10731dc 100644
+--- a/dist/core/package-manager.js
++++ b/dist/core/package-manager.js
+@@ -295,7 +295,7 @@ function collectAncestorAgentsSkillDirs(startDir) {
+     const gitRepoRoot = findGitRepoRoot(resolvedStartDir);
+     let dir = resolvedStartDir;
+     while (true) {
+-        skillDirs.push(join(dir, ".agents", "skills"));
++        skillDirs.push(join(dir, ".pi-desktop", "agents", "skills"));
+         if (gitRepoRoot && dir === gitRepoRoot) {
+             break;
+         }
+@@ -2179,7 +2179,7 @@ export class DefaultPackageManager {
+             prompts: join(projectBaseDir, "prompts"),
+             themes: join(projectBaseDir, "themes"),
+         };
+-        const userAgentsSkillsDir = join(getHomeDir(), ".agents", "skills");
++        const userAgentsSkillsDir = process.env.PI_DESKTOP_AGENTS_DIR ? join(process.env.PI_DESKTOP_AGENTS_DIR, "skills") : join(getHomeDir(), ".pi-desktop", "agents", "skills");
+         const projectTrusted = this.settingsManager.isProjectTrusted();
+         const projectAgentsSkillDirs = projectTrusted
+             ? collectAncestorAgentsSkillDirs(this.cwd).filter((dir) => !pathsEqual(dir, userAgentsSkillsDir))
+diff --git a/dist/core/trust-manager.js b/dist/core/trust-manager.js
+index 3aef414..6d1c916 100644
+--- a/dist/core/trust-manager.js
++++ b/dist/core/trust-manager.js
+@@ -156,14 +156,14 @@ function withTrustFileLock(path, fn) {
+  */
+ export function hasTrustRequiringProjectResources(cwd) {
+     const homeDir = canonicalizePath(resolvePath(process.env.HOME || homedir()));
+-    const userAgentsSkillsDir = join(homeDir, ".agents", "skills");
++    const userAgentsSkillsDir = process.env.PI_DESKTOP_AGENTS_DIR ? join(canonicalizePath(resolvePath(process.env.PI_DESKTOP_AGENTS_DIR)), "skills") : join(homeDir, ".pi-desktop", "agents", "skills");
+     let currentDir = canonicalizePath(resolvePath(cwd));
+     const configDir = join(currentDir, CONFIG_DIR_NAME);
+     if (TRUST_REQUIRING_PROJECT_CONFIG_RESOURCES.some((entry) => existsSync(join(configDir, entry)))) {
+         return true;
+     }
+     while (true) {
+-        const agentsSkillsDir = join(currentDir, ".agents", "skills");
++        const agentsSkillsDir = join(currentDir, ".pi-desktop", "agents", "skills");
+         if (!pathsEqual(agentsSkillsDir, userAgentsSkillsDir) && existsSync(agentsSkillsDir)) {
+             return true;
+         }
+diff --git a/package.json b/package.json
+index eb98197..5ec74b4 100644
+--- a/package.json
++++ b/package.json
+@@ -4,7 +4,7 @@
+ \t"description": "Coding agent CLI with read, bash, edit, write tools and session management",
+ \t"type": "module",
+ \t"piConfig": {
+-\t\t"configDir": ".pi"
++\t\t"configDir": ".pi-desktop"
+ \t},
+ \t"bin": {
+ \t\t"pi": "dist/bundle/cli.js"
+`;
+
+const SDK_152_CONFIG_HINT_HUNKS = `diff --git a/dist/cli/auth-command.js b/dist/cli/auth-command.js
+index 916521f..7b90859 100644
+--- a/dist/cli/auth-command.js
++++ b/dist/cli/auth-command.js
+@@ -1,4 +1,4 @@
+-import { APP_NAME } from "../config.js";
++import { APP_NAME, getAuthPath } from "../config.js";
+ export class AuthCommandError extends Error {
+ }
+ const AUTH_COMMAND_USAGE = {
+@@ -25,7 +25,7 @@ export function printAuthCommandHelp() {
+   pi auth check [--provider <provider>] [--model <model>] [--json] [--credentials] [--no-refresh]
+\x20
+ Log in to and out of model providers, print their credentials for external clients, or check that they are ready.
+-Credentials are stored in ~/.pi/agent/auth.json.
++${SDK_AUTH_HINT}
+\x20
+ Commands:
+   login <provider>        Sign in with an account in the browser, or save an API key, then exit
+diff --git a/dist/extensions/mcp/cli.js b/dist/extensions/mcp/cli.js
+index 85964cb..eed0164 100644
+--- a/dist/extensions/mcp/cli.js
++++ b/dist/extensions/mcp/cli.js
+@@ -448,7 +448,7 @@ async function list(loaded, json, untrustedNote, options, credentials, providerT
+         return failed ? 1 : 0;
+     }
+     if (reports.length === 0 && loaded.errors.length === 0) {
+-        log(\`No MCP servers configured. Add them to \${join(options.agentDir, "mcp.json")} or .pi/mcp.json.\`);
++        log(\`No MCP servers configured. Add them to \${join(options.agentDir, "mcp.json")} ${SDK_MCP_HINT}\`);
+     }
+     for (const report of reports) {
+         const state = report.state === "connected"
+diff --git a/dist/extensions/mcp/index.js b/dist/extensions/mcp/index.js
+index 69edd29..cb42d73 100644
+--- a/dist/extensions/mcp/index.js
++++ b/dist/extensions/mcp/index.js
+@@ -27,7 +27,7 @@
+  */
+ import { join, resolve } from "node:path";
+ import { createMcpToolName, mcpNamespace } from "@earendil-works/pi-mcp";
+-import { getAgentDir } from "../../config.js";
++import { CONFIG_DIR_NAME, getAgentDir } from "../../config.js";
+ import { sliceHead } from "../../core/tools/truncate.js";
+ import { openBrowser } from "../../utils/open-browser.js";
+ import { CODEMODE_TOOL_NAME } from "../codemode/tool.js";
+@@ -681,7 +681,7 @@ export function createMcpExtension(options = {}) {
+                 label: server.entry.name,
+                 description: \`\${describeState(server)} · \${exposureOf(server.entry)} · \${server.entry.override ? "global, project override" : (server.entry.scope ?? server.entry.source)}\`,
+             })),
+-            empty: \`No MCP servers configured. Add them to \${resolve(getAgentDir(), "mcp.json")} or .pi/mcp.json.\`,
++            empty: \`No MCP servers configured. Add them to \${resolve(getAgentDir(), "mcp.json")} ${SDK_MCP_HINT}\`,
+             confirmLabel: "manage",
+             cancelLabel: "close",
+         });
+@@ -883,7 +883,7 @@ export function createMcpExtension(options = {}) {
+         // ---------------------------------------------------------------------------------------
+         const formatStatus = () => {
+             if (servers.length === 0 && configErrors.length === 0 && overridden.length === 0) {
+-                return \`No MCP servers configured. Add them to \${resolve(getAgentDir(), "mcp.json")} or .pi/mcp.json.\`;
++                return \`No MCP servers configured. Add them to \${resolve(getAgentDir(), "mcp.json")} ${SDK_MCP_HINT}\`;
+             }
+             const lines = servers.map((server) => {
+                 const { name } = server.entry;
+`;
+
+STATIC_SDK_ISOLATION_HUNKS["1.5.0"] = SDK_150_ISOLATION_HUNKS;
+STATIC_SDK_ISOLATION_HUNKS["1.5.2"] = SDK_152_ISOLATION_HUNKS;
 function sha256Hex(bufferOrString) {
   return createHash("sha256").update(bufferOrString).digest("hex");
 }
@@ -180,6 +333,34 @@ function applySemanticTransformsToUnpackedSdk(sdkRoot) {
     );
   }
   writeFileSync(tmFile, tm, "utf8");
+
+  for (const [relativePath, oldHint, newHint, importPattern, newImport] of [
+    ["dist/extensions/mcp/cli.js", "or .pi/mcp.json.", SDK_MCP_HINT],
+    [
+      "dist/extensions/mcp/index.js",
+      "or .pi/mcp.json.",
+      SDK_MCP_HINT,
+      /import \{ getAgentDir \} from "\.\.\/\.\.\/config\.js";/,
+      'import { CONFIG_DIR_NAME, getAgentDir } from "../../config.js";',
+    ],
+    [
+      "dist/cli/auth-command.js",
+      "Credentials are stored in ~/.pi/agent/auth.json.",
+      SDK_AUTH_HINT,
+      /import \{ APP_NAME \} from "\.\.\/config\.js";/,
+      'import { APP_NAME, getAuthPath } from "../config.js";',
+    ],
+  ]) {
+    const hintFile = join(sdkRoot, relativePath);
+    if (!existsSync(hintFile)) continue;
+    const before = readFileSync(hintFile, "utf8");
+    if (!before.includes(oldHint)) continue;
+    let after = before.replaceAll(oldHint, newHint);
+    if (importPattern && !after.includes(newImport)) {
+      after = replaceRequired(after, importPattern, newImport, `${relativePath} path helper import`);
+    }
+    writeFileSync(hintFile, after, "utf8");
+  }
 }
 
 function stripYamlCommentAndQuotes(raw) {
@@ -232,7 +413,11 @@ export const piSdkPatchRules = [
       const currentHashLf = sha256Hex(currentPatchLfBuf);
       const currentHashRaw = sha256Hex(currentPatchRawBuf);
 
-      if (!regenerateSdkPatch && currentPatchLf.includes(SDK_SENTINEL)) {
+      const hasIsolationHunks = currentPatchLf.includes(SDK_SENTINEL);
+      const configHintHunks = version === "1.5.2" && !currentPatchLf.includes(`+${SDK_AUTH_HINT}`)
+        ? SDK_152_CONFIG_HINT_HUNKS
+        : "";
+      if (!regenerateSdkPatch && hasIsolationHunks && !configHintHunks) {
         if (hasLockfile) {
           const lockText = readFileSync(lockPath, "utf8");
           if (!lockText.includes(currentHashLf)) {
@@ -265,9 +450,11 @@ export const piSdkPatchRules = [
         };
       }
 
-      if (version === "1.5.0" && !regenerateSdkPatch) {
+      const isolationHunks = hasIsolationHunks ? "" : (STATIC_SDK_ISOLATION_HUNKS[version] ?? "");
+      const staticHunks = isolationHunks + configHintHunks;
+      if (staticHunks && !regenerateSdkPatch) {
         const separator = currentPatchLf.endsWith("\n") ? "" : "\n";
-        const nextPatchLf = `${currentPatchLf}${separator}${SDK_150_ISOLATION_HUNKS}`;
+        const nextPatchLf = `${currentPatchLf}${separator}${staticHunks}`;
         const nextPatchBuf = Buffer.from(nextPatchLf, "utf8");
         const newHash = sha256Hex(nextPatchBuf);
 

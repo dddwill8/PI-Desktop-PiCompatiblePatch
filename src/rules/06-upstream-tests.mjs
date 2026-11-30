@@ -46,10 +46,24 @@ export const upstreamTestRules = [
     file: "packages/agent-runtime/src/subagent-definitions.test.ts",
     optional: true,
     transform: (src) =>
-      src.replace(
-        /join\(\s*homedir\(\)\s*,\s*["']\.agents["']\s*,\s*["']subagents["']\s*\)/g,
-        'join(homedir(), ".pi-desktop", "agents", "subagents")',
-      ),
+      src
+        .replace(
+          /join\(\s*homedir\(\)\s*,\s*["']\.agents["']\s*,\s*["']subagents["']\s*\)/g,
+          'join(homedir(), ".pi-desktop", "agents", "subagents")',
+        )
+        .replaceAll("/.agents/subagents/", "/.pi-desktop/agents/subagents/"),
+  },
+  {
+    id: "06.test-runtime-subagent-paths",
+    files: [
+      "packages/agent-runtime/src/runtime.ts",
+      "packages/agent-runtime/src/runtime.test.ts",
+    ],
+    optional: true,
+    transform: (src) =>
+      src
+        .replaceAll("~/.agents/subagents", "~/.pi-desktop/agents/subagents")
+        .replaceAll("/.agents/subagents/", "/.pi-desktop/agents/subagents/"),
   },
   {
     id: "06.test-native-pi-session",
@@ -68,7 +82,10 @@ export const upstreamTestRules = [
     file: "packages/agent-runtime/src/mode-definitions.test.ts",
     optional: true,
     transform: (src) =>
-      src.replaceAll('".pi/goals/{{run.id}}.md"', '".pi-desktop/goals/{{run.id}}.md"'),
+      src
+        .replaceAll('".pi/goals/{{run.id}}.md"', '".pi-desktop/goals/{{run.id}}.md"')
+        .replaceAll("/home/user/.pi/modes/", "/home/user/.pi-desktop/modes/")
+        .replaceAll("~/.pi/modes/", "~/.pi-desktop/modes/"),
   },
   {
     id: "06.test-mode-prompts",
@@ -101,6 +118,21 @@ export const upstreamTestRules = [
           /join\(\s*home\s*,\s*["']\.pi["']\s*\)/g,
           'join(home, ".pi-desktop")',
         ),
+  },
+  {
+    id: "06.test-mode-definitions-user-path",
+    file: "apps/desktop/test/mode-definitions-user-path.test.mjs",
+    optional: true,
+    transform: (src) =>
+      src
+        .replaceAll("/home/user/.pi/modes", "/home/user/.pi-desktop/modes")
+        .replaceAll("~/.pi/modes/", "~/.pi-desktop/modes/"),
+  },
+  {
+    id: "06.test-mode-definitions-renderer",
+    file: "apps/desktop/test/mode-definitions-renderer.test.mjs",
+    optional: true,
+    transform: (src) => src.replaceAll("/home/user/.pi/modes", "/home/user/.pi-desktop/modes"),
   },
   {
     id: "06.test-desktop-custom-system-prompt",

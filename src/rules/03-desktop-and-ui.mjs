@@ -10,11 +10,13 @@ export const desktopAndUiRules = [
         /export\s+function\s+modeDefinitionsDir\(\)\s*:\s*string\s*\{\s*return\s+[^;]+;\s*\}/,
         "export function modeDefinitionsDir(): string {\n  return resolveDesktopModesDir(homedir());\n}",
       );
+      next = next.replaceAll("~/.pi/modes", "~/.pi-desktop/modes");
       return next;
     },
     verifyAfter: (src) =>
       src.includes("resolveDesktopModesDir(homedir())") &&
-      !/join\([^)]*["']\.pi["']\s*,\s*["']modes["']/.test(src),
+      !/join\([^)]*["']\.pi["']\s*,\s*["']modes["']/.test(src) &&
+      !src.includes("~/.pi/modes"),
   },
   {
     id: "03.importer-model-config",
@@ -70,11 +72,13 @@ export const desktopAndUiRules = [
         /path\.join\(\s*opts\.projectPath\s*,\s*["']\.agents["']\s*,\s*["']skills["']\s*\)/g,
         'path.join(opts.projectPath, PI_DESKTOP_CONFIG_DIR_NAME, "agents", "skills")',
       );
+      next = next.replaceAll(".agents/skills", ".pi-desktop/agents/skills");
       return next;
     },
     verifyAfter: (src) =>
       src.includes('resolveDesktopAgentsCapabilityDir(home, env), "skills"') &&
-      !src.includes('".agents"'),
+      !src.includes('".agents"') &&
+      !src.includes(".agents/skills"),
   },
   {
     id: "03.ui-skills-page",
@@ -117,5 +121,43 @@ export const desktopAndUiRules = [
     },
     verifyAfter: (src) =>
       src.includes('GLOBAL_SUBAGENTS_PATH = "~/.pi-desktop/agents/subagents"'),
+  },
+  {
+    id: "03.modes-ipc-doc",
+    file: "apps/desktop/electron/main/ipc/modes-ipc.ts",
+    optional: true,
+    transform(source) {
+      return source.replaceAll("~/.pi/modes", "~/.pi-desktop/modes");
+    },
+    verifyAfter: (src) => !src.includes("~/.pi/modes"),
+  },
+  {
+    id: "03.ui-mode-settings-copy",
+    file: "apps/desktop/src/features/modes/modes-api.ts",
+    optional: true,
+    transform(source) {
+      return source.replaceAll("~/.pi/modes", "~/.pi-desktop/modes");
+    },
+    verifyAfter: (src) => !src.includes("~/.pi/modes"),
+  },
+  {
+    id: "03.ui-mode-locales",
+    description: "Rewrite builtin mode save hints in every shipped locale",
+    files: [
+      "packages/i18n/src/locales/de/index.ts",
+      "packages/i18n/src/locales/en/index.ts",
+      "packages/i18n/src/locales/es/index.ts",
+      "packages/i18n/src/locales/fr/index.ts",
+      "packages/i18n/src/locales/ko/index.ts",
+      "packages/i18n/src/locales/pt-BR/index.ts",
+      "packages/i18n/src/locales/tr/index.ts",
+      "packages/i18n/src/locales/zh-CN/index.ts",
+      "packages/i18n/src/locales/zh-TW/index.ts",
+    ],
+    optional: true,
+    transform(source) {
+      return source.replaceAll("~/.pi/modes/", "~/.pi-desktop/modes/");
+    },
+    verifyAfter: (src) => !src.includes("~/.pi/modes/"),
   },
 ];

@@ -30,7 +30,7 @@ function sha256(text) {
   return createHash("sha256").update(Buffer.from(text, "utf8")).digest("hex");
 }
 
-function createSyntheticUpstreamTree() {
+function createSyntheticUpstreamTree(sdkVersion = "1.5.0") {
   const root = mkdtempSync(join(tmpdir(), "pi-desktop-patcher-test-"));
   writeFixture(root, "package.json", '{"name":"pi-desktop"}\n');
   writeFixture(root, "apps/desktop/package.json", '{"name":"@pi-desktop/desktop"}\n');
@@ -246,59 +246,79 @@ function createSyntheticUpstreamTree() {
   writeFixture(
     root,
     "pnpm-workspace.yaml",
-    "patchedDependencies:\n  '@earendil-works/pi-coding-agent@1.5.0': patches/@earendil-works__pi-coding-agent@1.5.0.patch # sdk patch\n",
+    `patchedDependencies:\n  '@earendil-works/pi-coding-agent@${sdkVersion}': patches/@earendil-works__pi-coding-agent@${sdkVersion}.patch # sdk patch\n`,
   );
   writeFixture(
     root,
-    "patches/@earendil-works__pi-coding-agent@1.5.0.patch",
+    `patches/@earendil-works__pi-coding-agent@${sdkVersion}.patch`,
     initialPatch,
   );
   writeFixture(
     root,
     "pnpm-lock.yaml",
-    `lockfileVersion: '9.0'\npatchedDependencies:\n  '@earendil-works/pi-coding-agent@1.5.0':\n    hash: ${initialHash}\n`,
+    `lockfileVersion: '9.0'\npatchedDependencies:\n  '@earendil-works/pi-coding-agent@${sdkVersion}':\n    hash: ${initialHash}\n`,
   );
   return { root, initialHash };
 }
 
-test("patcher applies cleanly, updates pnpm-lock patch_hash, passes verification, and is idempotent", async () => {
-  const { root, initialHash } = createSyntheticUpstreamTree();
-  try {
-    assert.equal(detectTargetStatus(root).status, "needs-patch");
+for (const sdkVersion of ["1.5.0", "1.5.2"]) {
+  test(`patcher applies SDK ${sdkVersion}, updates the lock hash, verifies, and is idempotent`, async () => {
+    const { root, initialHash } = createSyntheticUpstreamTree(sdkVersion);
+    try {
+      assert.equal(detectTargetStatus(root).status, "needs-patch");
 
-    const beforeVerify = verifyPatchedRepository(root);
-    assert.equal(beforeVerify.ok, false);
-    assert.ok(beforeVerify.violations.length >= 14);
+      const beforeVerify = verifyPatchedRepository(root);
+      assert.equal(beforeVerify.ok, false);
+      assert.ok(beforeVerify.violations.length >= 14);
 
-    const firstRun = await runPatchEngine(root, ALL_PATCH_RULES);
-    assert.equal(firstRun.filter((r) => r.changed).length, 24);
-    assert.equal(detectTargetStatus(root).status, "already-patched");
+      const firstRun = await runPatchEngine(root, ALL_PATCH_RULES);
+      assert.equal(firstRun.filter((r) => r.changed).length, 24);
+      assert.equal(detectTargetStatus(root).status, "already-patched");
 
-    // Preserves `process.env.PI_DESKTOP_DATA_DIR = dataDir;` for upstream development-profile.test.mjs
-    const mainIndex = readFileSync(join(root, "apps/desktop/electron/main/index.ts"), "utf8");
-    assert.match(mainIndex, /process\.env\.PI_DESKTOP_DATA_DIR = dataDir;/);
-    assert.match(mainIndex, /applyDesktopIsolationEnv\(dataDir\);/);
+      // Preserves `process.env.PI_DESKTOP_DATA_DIR = dataDir;` for upstream development-profile.test.mjs
+      const mainIndex = readFileSync(join(root, "apps/desktop/electron/main/index.ts"), "utf8");
+      assert.match(mainIndex, /process\.env\.PI_DESKTOP_DATA_DIR = dataDir;/);
+      assert.match(mainIndex, /applyDesktopIsolationEnv\(dataDir\);/);
 
-    // Updates pnpm-lock.yaml SHA-256 patch_hash to match the LF-normalized patch file
-    const updatedPatch = readFileSync(
-      join(root, "patches/@earendil-works__pi-coding-agent@1.5.0.patch"),
-      "utf8",
-    );
-    const updatedLock = readFileSync(join(root, "pnpm-lock.yaml"), "utf8");
-    const expectedHash = sha256(updatedPatch);
-    assert.notEqual(expectedHash, initialHash);
-    assert.ok(updatedLock.includes(expectedHash));
-    assert.ok(!updatedLock.includes(initialHash));
+      // Updates pnpm-lock.yaml SHA-256 patch_hash to match the LF-normalized patch file
+      const updatedPatch = readFileSync(
+        join(root, `patches/@earendil-works__pi-coding-agent@${sdkVersion}.patch`),
+        "utf8",
+      );
+      const updatedLock = readFileSync(join(root, "pnpm-lock.yaml"), "utf8");
+      const expectedHash = sha256(updatedPatch);
+      assert.notEqual(expectedHash, initialHash);
+      assert.ok(updatedLock.includes(expectedHash));
+      assert.ok(!updatedLock.includes(initialHash));
 
-    const afterVerify = verifyPatchedRepository(root);
-    assert.equal(afterVerify.ok, true, JSON.stringify(afterVerify.violations, null, 2));
+      const afterVerify = verifyPatchedRepository(root);
+      assert.equal(afterVerify.ok, true, JSON.stringify(afterVerify.violations, null, 2));
 
-    const secondRun = await runPatchEngine(root, ALL_PATCH_RULES);
-    assert.equal(secondRun.filter((r) => r.changed).length, 0);
-  } finally {
-    rmSync(root, { recursive: true, force: true });
-  }
-});
+      const secondRun = await runPatchEngine(root, ALL_PATCH_RULES);
+      assert.equal(secondRun.filter((r) => r.changed).length, 0);
+
+      if (sdkVersion === "1.5.2") {
+        const firstHintHunk = updatedPatch.indexOf("diff --git a/dist/cli/auth-command.js ");
+        assert.ok(firstHintHunk > 0);
+        assert.match(updatedPatch, /^\+Credentials are stored in \$\{getAuthPath\(\)\}\.$/m);
+        assert.equal(updatedPatch.match(/^\+.*or \$\{CONFIG_DIR_NAME\}\/mcp\.json\./gm)?.length, 3);
+
+        const previousPatch = updatedPatch.slice(0, firstHintHunk);
+        const patchPath = `patches/@earendil-works__pi-coding-agent@${sdkVersion}.patch`;
+        writeFixture(root, patchPath, previousPatch);
+        writeFixture(root, "pnpm-lock.yaml", updatedLock.replaceAll(expectedHash, sha256(previousPatch)));
+        const upgrade = await runPatchEngine(root, ALL_PATCH_RULES);
+        assert.deepEqual(upgrade.filter((rule) => rule.changed).map((rule) => rule.id), [
+          "05.pi-coding-agent-sdk-patch",
+        ]);
+        assert.equal(readFileSync(join(root, patchPath), "utf8"), updatedPatch);
+        assert.equal(readFileSync(join(root, "pnpm-lock.yaml"), "utf8"), updatedLock);
+      }
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+}
 
 test("engine atomically rolls back overlays and earlier files when a later rule fails", async () => {
   const { root } = createSyntheticUpstreamTree();
@@ -435,6 +455,10 @@ test("CLI parseArgs rejects missing option values and export-patch leaves real g
   const { root } = createSyntheticUpstreamTree();
   const outPatch = join(mkdtempSync(join(tmpdir(), "pi-patch-out-")), "out.patch");
   try {
+    const localePaths = ["en", "zh-CN"].map((locale) => `packages/i18n/src/locales/${locale}/index.ts`);
+    for (const path of localePaths) {
+      writeFixture(root, path, 'export const modeLocation = "~/.pi/modes/example";\n');
+    }
     execFileSync("git", ["init", "-q"], { cwd: root });
     execFileSync("git", ["config", "user.email", "test@example.com"], { cwd: root });
     execFileSync("git", ["config", "user.name", "Test"], { cwd: root });
@@ -462,6 +486,9 @@ test("CLI parseArgs rejects missing option values and export-patch leaves real g
     assert.equal(existsSync(outPatch), true);
     const patchContent = readFileSync(outPatch, "utf8");
     assert.ok(patchContent.includes("packages/shared/src/pi-desktop-isolation.ts"));
+    for (const path of localePaths) {
+      assert.ok(patchContent.includes(`diff --git a/${path} b/${path}`), `Missing exported change for ${path}`);
+    }
     assert.ok(!patchContent.includes("UNRELATED_LOCAL_NOTE.txt"));
 
     // Verify `.git/index` has zero staged / intent-to-add changes (`git diff --cached --name-only` is empty)

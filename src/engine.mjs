@@ -88,6 +88,58 @@ function rollbackBackups(backups) {
 }
 
 /**
+ * Apply one text transform. `rule.optional` skips a missing file instead of failing.
+ */
+function applyTextRule(targetRoot, rule, file, options, recordBackup) {
+  const { dryRun = false } = options;
+  const fullPath = join(targetRoot, file);
+  if (!existsSync(fullPath)) {
+    if (rule.optional) {
+      return {
+        id: rule.id,
+        file,
+        status: "skipped-missing",
+        changed: false,
+      };
+    }
+    throw new Error(
+      `[Rule ${rule.id}] Required upstream file not found: ${file}`,
+    );
+  }
+
+  const originalRaw = readFileSync(fullPath, "utf8");
+  const hadCrlf = originalRaw.includes("\r\n");
+  const originalLf = hadCrlf ? originalRaw.replace(/\r\n/g, "\n") : originalRaw;
+
+  const transformed = rule.transform(originalLf, { targetRoot, options, file });
+  if (typeof transformed !== "string") {
+    throw new Error(`[Rule ${rule.id}] transform() must return a string for ${file}`);
+  }
+
+  const transformedLf = transformed.replace(/\r\n/g, "\n");
+  if (rule.verifyAfter && !rule.verifyAfter(transformedLf, file)) {
+    throw new Error(
+      `[Rule ${rule.id}] Post-transform semantic anchor check failed on ${file}. Upstream code structure may have shifted.`,
+    );
+  }
+
+  const changed = transformedLf !== originalLf;
+  if (changed && !dryRun) {
+    const outputText = hadCrlf ? transformedLf.replace(/\n/g, "\r\n") : transformedLf;
+    recordBackup(fullPath);
+    mkdirSync(dirname(fullPath), { recursive: true });
+    writeFileSync(fullPath, outputText, "utf8");
+  }
+
+  return {
+    id: rule.id,
+    file,
+    status: changed ? "patched" : "already-aligned",
+    changed,
+  };
+}
+
+/**
  * Execute an ordered list of idempotent semantic patch rules against `targetRoot`
  * with full transactional rollback if any rule fails.
  */
@@ -151,52 +203,23 @@ export async function runPatchEngine(targetRoot, rules, options = {}) {
         continue;
       }
 
-      const fullPath = join(targetRoot, rule.file);
-      if (!existsSync(fullPath)) {
-        if (rule.optional) {
-          results.push({
-            id: rule.id,
-            file: rule.file,
-            status: "skipped-missing",
-            changed: false,
-          });
-          continue;
-        }
-        throw new Error(
-          `[Rule ${rule.id}] Required upstream file not found: ${rule.file}`,
-        );
+      const files = Array.isArray(rule.files) ? rule.files : [rule.file];
+      const fileResults = files.map((file) =>
+        applyTextRule(targetRoot, rule, file, options, recordBackup),
+      );
+      if (files.length === 1) {
+        results.push(fileResults[0]);
+      } else {
+        const changed = fileResults.some((result) => result.changed);
+        const missing = fileResults.every((result) => result.status === "skipped-missing");
+        results.push({
+          id: rule.id,
+          description: rule.description,
+          file: fileResults.map((result) => result.file).join(", "),
+          status: missing ? "skipped-missing" : changed ? "patched" : "already-aligned",
+          changed,
+        });
       }
-
-      const originalRaw = readFileSync(fullPath, "utf8");
-      const hadCrlf = originalRaw.includes("\r\n");
-      const originalLf = hadCrlf ? originalRaw.replace(/\r\n/g, "\n") : originalRaw;
-
-      const transformed = rule.transform(originalLf, { targetRoot, options });
-      if (typeof transformed !== "string") {
-        throw new Error(`[Rule ${rule.id}] transform() must return a string for ${rule.file}`);
-      }
-
-      const transformedLf = transformed.replace(/\r\n/g, "\n");
-      if (rule.verifyAfter && !rule.verifyAfter(transformedLf)) {
-        throw new Error(
-          `[Rule ${rule.id}] Post-transform semantic anchor check failed on ${rule.file}. Upstream code structure may have shifted.`,
-        );
-      }
-
-      const changed = transformedLf !== originalLf;
-      if (changed && !dryRun) {
-        const outputText = hadCrlf ? transformedLf.replace(/\n/g, "\r\n") : transformedLf;
-        recordBackup(fullPath);
-        mkdirSync(dirname(fullPath), { recursive: true });
-        writeFileSync(fullPath, outputText, "utf8");
-      }
-
-      results.push({
-        id: rule.id,
-        file: rule.file,
-        status: changed ? "patched" : "already-aligned",
-        changed,
-      });
     }
   } catch (error) {
     if (!dryRun && backups.size > 0) {
